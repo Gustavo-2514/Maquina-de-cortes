@@ -10,7 +10,7 @@ from sqlmodel import Session, col, select
 
 import json
 
-from .models import CLIP_JOB_TYPES, GPU_JOB_TYPES, Clip, Download, Job, Project, now
+from .models import CLIP_JOB_TYPES, ENCODE_JOB_TYPES, GPU_JOB_TYPES, ML_JOB_TYPES, PREP_JOB_TYPES, Clip, Download, Job, Project, now
 
 FINISHED = {"done", "error", "canceled"}
 
@@ -90,16 +90,37 @@ def recover_interrupted(session: Session) -> int:
     return res.rowcount or 0
 
 
-def claim(session: Session, gpu: bool, exclude_ids: set[int]) -> Job | None:
-    """Pega o próximo job da categoria e marca como running de forma atômica."""
-    q = (
-        select(Job)
-        .where(Job.status == "queued", Job.uses_gpu == gpu)
-        .order_by(col(Job.priority).desc(), col(Job.id))
-        .limit(5)
-    )
+SLOT_TYPES = {"ml": ML_JOB_TYPES, "encode": ENCODE_JOB_TYPES}
+# render e capa precisam do proxy e da análise de rostos prontos
+WAITS_FOR_PREP = {"render", "post_pack"}
+
+
+def _waiting_for_prep(session: Session, job: Job, cache: dict[int, bool]) -> bool:
+    """Corte cujo projeto ainda está gerando proxy/rostos (jobs em paralelo com a transcrição)."""
+    if job.type not in WAITS_FOR_PREP:
+        return False
+    clip = session.get(Clip, job.ref_id)
+    if clip is None:
+        return False
+    pid = clip.project_id
+    if pid not in cache:
+        cache[pid] = session.exec(select(Job.id).where(
+            col(Job.type).in_(PREP_JOB_TYPES), Job.ref_id == pid, col(Job.status).in_(["queued", "running"])
+        ).limit(1)).first() is not None
+    return cache[pid]
+
+
+def claim(session: Session, slot: str, exclude_ids: set[int]) -> Job | None:
+    """Pega o próximo job do slot ("light", "ml" ou "encode") e marca como running de forma atômica."""
+    q = select(Job).where(Job.status == "queued")
+    if slot in SLOT_TYPES:
+        q = q.where(col(Job.type).in_(SLOT_TYPES[slot]))
+    else:
+        q = q.where(col(Job.type).not_in(ML_JOB_TYPES | ENCODE_JOB_TYPES))
+    q = q.order_by(col(Job.priority).desc(), col(Job.id)).limit(50)
+    prep: dict[int, bool] = {}
     for job in session.exec(q).all():
-        if job.id in exclude_ids:
+        if job.id in exclude_ids or _waiting_for_prep(session, job, prep):
             continue
         res = session.exec(  # type: ignore[call-overload]
             update(Job).where(col(Job.id) == job.id, col(Job.status) == "queued")

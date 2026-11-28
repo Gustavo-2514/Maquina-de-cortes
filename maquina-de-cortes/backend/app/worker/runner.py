@@ -1,7 +1,8 @@
 """Loop do worker (processo separado): `python -m app.worker.runner`.
 
 - Polling na tabela `job` a cada 0,5 s.
-- Slot leve (I/O: download, probe) com até 2 jobs simultâneos; slot pesado (GPU) com 1 por vez.
+- Três slots (models.slot_of): leve (download, probe, proxy, reframe, rede) com 2 jobs simultâneos;
+  "ml" (Whisper/Ollama, VRAM) com 1 por vez; "encode" (render) com 2 por vez.
 - Cancelamento: a API marca o job como 'canceled'; o loop percebe e sinaliza o handler
   (JobContext.cancel → evento + terminate() nos subprocessos registrados).
 """
@@ -21,11 +22,10 @@ from ..errors import friendly
 from ..logging_setup import setup_logging
 from ..models import Download, Job, now
 from ..queue import claim, recover_interrupted
-from .tasks import HANDLERS, JobCanceled, JobContext
+from .tasks import AFTER_FINISH, HANDLERS, JobCanceled, JobContext
 
 POLL_INTERVAL_S = 0.5
-LIGHT_SLOTS = 2
-HEAVY_SLOTS = 1
+SLOTS = {"light": 2, "ml": 1, "encode": 2}
 
 log = logging.getLogger("worker")
 
@@ -81,14 +81,27 @@ def _execute(ctx: JobContext) -> None:
     else:
         _finish(ctx.job_id, "done", "Concluído")
         log.info("job %s (%s) concluído", ctx.job_id, ctx.type)
+    finally:
+        _after_finish(ctx)
+
+
+def _after_finish(ctx: JobContext) -> None:
+    """Roda depois do status final gravado: com jobs em paralelo, o último a terminar enxerga os outros
+    já concluídos (ex.: etapa "render" do projeto só fica pronta quando nenhum render está ativo)."""
+    hook = AFTER_FINISH.get(ctx.type)
+    if hook is None or ctx.interrupted:
+        return
+    try:
+        hook(ctx)
+    except Exception:  # noqa: BLE001
+        log.exception("pós-processamento do job %s falhou", ctx.job_id)
 
 
 class Worker:
     def __init__(self) -> None:
         self.running = True
-        self.pools = {False: ThreadPoolExecutor(LIGHT_SLOTS, "light"), True: ThreadPoolExecutor(HEAVY_SLOTS, "gpu")}
-        self.slots = {False: LIGHT_SLOTS, True: HEAVY_SLOTS}
-        self.active: dict[int, tuple[JobContext, Future, bool]] = {}
+        self.pools = {slot: ThreadPoolExecutor(n, slot) for slot, n in SLOTS.items()}
+        self.active: dict[int, tuple[JobContext, Future, str]] = {}
 
     def stop(self, *_a) -> None:
         self.running = False
@@ -114,15 +127,15 @@ class Worker:
                         ctx.cancel()
 
             # novos jobs
-            for gpu in (False, True):
-                busy = sum(1 for (_c, _f, g) in self.active.values() if g == gpu)
-                while busy < self.slots[gpu]:
-                    job = claim(s, gpu, set(self.active))
+            for slot, limit in SLOTS.items():
+                busy = sum(1 for (_c, _f, sl) in self.active.values() if sl == slot)
+                while busy < limit:
+                    job = claim(s, slot, set(self.active))
                     if job is None:
                         break
                     ctx = JobContext(job)
                     log.info("iniciando job %s (%s ref=%s)", job.id, job.type, job.ref_id)
-                    self.active[job.id] = (ctx, self.pools[gpu].submit(_execute, ctx), gpu)  # type: ignore[index]
+                    self.active[job.id] = (ctx, self.pools[slot].submit(_execute, ctx), slot)  # type: ignore[index]
                     busy += 1
 
     def run(self) -> None:

@@ -12,8 +12,9 @@ from .config import UserSettings
 from .services import hardware
 from .services.highlighter import make_windows
 
-# segundos de vídeo processados por segundo
-PREP_SPEED = {"nvenc": 20.0, "x264": 8.0}
+# segundos de vídeo processados por segundo. Preparar = só extrair o áudio (o proxy sai em paralelo com a
+# transcrição): medido ~650× o tempo real numa fonte AV1 de 21 min; 300 dá margem para discos lentos.
+AUDIO_SPEED = 300.0
 WHISPER_SPEED = {  # (gpu, cpu)
     "tiny": (40.0, 8.0), "base": (30.0, 5.0), "small": (20.0, 2.5), "medium": (12.0, 0.8),
     "large-v3": (6.5, 0.35), "turbo": (14.0, 1.0), "large-v3-turbo": (14.0, 1.0),
@@ -27,9 +28,8 @@ def estimate(project_dir: Path, duration: float, language: str, us: UserSettings
     from .services.transcriber import resolve_config
 
     model, device, _compute = resolve_config(us)
-    encoder = "nvenc" if (us.encoder == "nvenc" or (us.encoder == "auto" and hw.nvenc)) else "x264"
 
-    prep_cached = all((project_dir / f).exists() for f in ("proxy.mp4", "audio.wav", "waveform.json"))
+    prep_cached = all((project_dir / f).exists() for f in ("audio.wav", "waveform.json"))
     tr_path = project_dir / "transcript.json"
     tr_cached = False
     if tr_path.exists():
@@ -43,7 +43,7 @@ def estimate(project_dir: Path, duration: float, language: str, us: UserSettings
     llm_gpu = (hw.vram_mb or 0) >= 6000
     stages = [
         {"key": "prep", "label": "Preparar vídeo", "cached": prep_cached,
-         "seconds": 0 if prep_cached else 5 + duration / PREP_SPEED[encoder]},
+         "seconds": 0 if prep_cached else 5 + duration / AUDIO_SPEED},
         {"key": "transcribe", "label": f"Transcrever (Whisper {model}, {'GPU' if device == 'cuda' else 'CPU'})",
          "cached": tr_cached, "seconds": 0 if tr_cached else MODEL_LOAD_S + duration / speed},
         {"key": "analyze", "label": "Encontrar cortes (IA)", "cached": False,

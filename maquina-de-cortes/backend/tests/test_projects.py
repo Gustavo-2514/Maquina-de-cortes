@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.config import get_settings
 from app.db import engine, init_db
@@ -134,8 +134,16 @@ def test_pipeline_local_path(sample_video, monkeypatch):
         job = _run_next("probe_proxy", p["id"])
         assert job.status == "done", job.error_detail
         pdir = get_settings().project_dir(p["id"])
-        for f in ("proxy.mp4", "audio.wav", "waveform.json", "meta.json"):
+        for f in ("audio.wav", "waveform.json", "meta.json"):
             assert (pdir / f).exists(), f
+        # a transcrição já pode começar; proxy e miniaturas saem em paralelo (job "proxy")
+        p = c.get(f"/api/projects/{p['id']}").json()
+        assert p["stage"] == "transcribe" and p["media_pending"] is True and not (pdir / "proxy.mp4").exists()
+        job = _run_next("proxy", p["id"])
+        assert job.status == "done", job.error_detail
+        assert (pdir / "proxy.mp4").exists()
+        assert c.get(f"/api/projects/{p['id']}").json()["media_pending"] is False
+        assert _run_next("reframe", p["id"]).status == "done"  # enfileirado pelo proxy
         assert len(list((pdir / "thumbs").glob("*.jpg"))) >= 1
         pinfo = probe.probe(pdir / "proxy.mp4")
         assert pinfo.height == 540 and pinfo.has_audio
@@ -175,6 +183,9 @@ def test_pipeline_local_path(sample_video, monkeypatch):
         c.post(f"/api/projects/{p['id']}/analyze", json={"language": "pt", "min_s": 5, "max_s": 10})
         assert _run_next("probe_proxy", p["id"]).message == "Concluído"
         assert (pdir / "proxy.mp4").stat().st_mtime == mtime
+        with Session(engine) as s:  # tudo em cache: nenhum proxy/reframe novo
+            assert not s.exec(select(Job).where(col(Job.type).in_(["proxy", "reframe"]), Job.ref_id == p["id"],
+                                                Job.status == "queued")).first()
         assert _run_next("transcribe", p["id"]).status == "done"
         job = _run_next("analyze", p["id"])
         assert job.status == "done", job.error_detail
@@ -314,7 +325,7 @@ def test_auto_render_is_a_pipeline_stage(sample_video, monkeypatch):
     with TestClient(app) as c:
         p = c.post("/api/projects", json={"local_path": str(sample_video), "analyze": {
             "language": "pt", "min_s": 5, "max_s": 10, "reframe_mode": "center", "auto_render": True}}).json()
-        for t in ("probe_proxy", "transcribe", "analyze"):
+        for t in ("probe_proxy", "proxy", "transcribe", "analyze"):
             assert _run_next(t, p["id"]).status == "done"
         p = c.get(f"/api/projects/{p['id']}").json()
         assert p["status"] == "processing" and p["stage"] == "render"

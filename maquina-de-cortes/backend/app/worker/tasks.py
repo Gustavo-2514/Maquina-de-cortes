@@ -46,6 +46,7 @@ class JobContext:
         self.type = job.type
         self.cancel_event = threading.Event()
         self.interrupted = False  # True = worker encerrando (job volta para a fila, não é "cancelado")
+        self.project_id: int | None = None  # render: projeto do corte (para o pós-processamento)
         self._procs: list[subprocess.Popen] = []
         self._last_report = 0.0
         self._lock = threading.Lock()
@@ -198,7 +199,22 @@ def _project_guard(ctx: "JobContext", stage: str):
     return guard()
 
 
+def _encoder(us) -> str:  # noqa: ANN001
+    return "nvenc" if (us.encoder == "nvenc" or (us.encoder == "auto" and hardware.nvenc_works())) else "x264"
+
+
+def _media_needs(pdir: Path) -> tuple[bool, bool, bool]:
+    """(falta proxy, faltam miniaturas, falta análise de rostos)."""
+    thumbs = pdir / "thumbs"
+    need_proxy = not (pdir / "proxy.mp4").exists()
+    need_thumbs = not thumbs.is_dir() or not any(thumbs.glob("*.jpg"))  # mesma fonte = mesmas miniaturas
+    need_faces = not ((pdir / "faces.json").exists() and (pdir / "scenes.json").exists())
+    return need_proxy, need_thumbs, need_faces
+
+
 def handle_probe_proxy(ctx: JobContext) -> None:
+    """Probe + áudio + forma de onda, e já enfileira a transcrição (ela só precisa do áudio).
+    Proxy e miniaturas saem em paralelo no job "proxy", que depois enfileira o reframe."""
     p = _load_project(ctx.ref_id)
     pdir = get_settings().project_dir(ctx.ref_id)
     pdir.mkdir(parents=True, exist_ok=True)
@@ -219,79 +235,120 @@ def handle_probe_proxy(ctx: JobContext) -> None:
         meta_path = pdir / "meta.json"
         sig = _source_signature(src)
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-        same_source = meta.get("source_signature") == sig
-        files = {k: pdir / k for k in ("proxy.mp4", "audio.wav", "waveform.json")}
-        thumbs = pdir / "thumbs"
-        if not same_source:
+        if meta.get("source_signature") != sig:
             # fonte nova/alterada: tudo que foi derivado dela deixa de valer
             for stale in ("proxy.mp4", "audio.wav", "waveform.json", "scenes.json", "faces.json"):
                 (pdir / stale).unlink(missing_ok=True)
-            if thumbs.exists():
-                shutil.rmtree(thumbs)
+            if (pdir / "thumbs").exists():
+                shutil.rmtree(pdir / "thumbs")
             _update_project(ctx.ref_id, faces_ready=False)
         # cada etapa só roda se o arquivo dela faltar (cache por arquivo; a limpeza de disco apaga só alguns)
-        need_audio = not files["audio.wav"].exists()
-        need_wave = need_audio or not files["waveform.json"].exists()
-        need_proxy = not files["proxy.mp4"].exists()
-        need_thumbs = not thumbs.is_dir() or not any(thumbs.glob("*.jpg"))  # mesma fonte = mesmas miniaturas
-        if not (need_audio or need_wave or need_proxy or need_thumbs):
-            ctx.report(100, "Arquivos já preparados (cache)", force=True)
+        audio, wave = pdir / "audio.wav", pdir / "waveform.json"
+        if audio.exists() and wave.exists():
+            ctx.report(100, "Áudio já preparado (cache)", force=True)
         else:
-            us = load_user_settings()
-            encoder = "nvenc" if (us.encoder == "nvenc" or (us.encoder == "auto" and hardware.nvenc_works())) else "x264"
-            weights = [(k, w) for k, w, need in (("audio", 15, need_audio), ("proxy", 70, need_proxy),
-                                                  ("thumbs", 15, need_thumbs)) if need]
-            step = proxy.staged(weights or [("audio", 1)],
-                                lambda pct, msg: (ctx.report(pct, msg), _update_project(ctx.ref_id, progress=round(pct, 1))))
-            common = {"register_process": ctx.register_process, "is_canceled": ctx.is_canceled, "duration_s": info.duration_s}
             _update_project(ctx.ref_id, stage="proxy")
-
-            if need_audio:
+            if not audio.exists():
                 tmp_wav = pdir / "audio.tmp.wav"
-                proxy_run(proxy.audio_args(src, tmp_wav), step("audio", "Extraindo áudio…"), common, "Falha ao extrair o áudio")
-                tmp_wav.replace(files["audio.wav"])
+                common = {"register_process": ctx.register_process, "is_canceled": ctx.is_canceled,
+                          "duration_s": info.duration_s}
+                proxy_run(proxy.audio_args(src, tmp_wav),
+                          lambda pct: (ctx.report(0.9 * pct, "Extraindo áudio…"),
+                                       _update_project(ctx.ref_id, progress=round(0.9 * pct, 1))),
+                          common, "Falha ao extrair o áudio")
+                tmp_wav.replace(audio)
                 ctx.check_canceled()
-            if need_wave:
-                proxy.compute_peaks(files["audio.wav"], files["waveform.json"])
+            proxy.compute_peaks(audio, wave)
+        meta_path.write_text(json.dumps({"source_signature": sig, "probe": info.to_dict()}))
 
-            if need_proxy:
-                tmp_proxy = pdir / "proxy.tmp.mp4"
-                try:
-                    proxy_run(proxy.proxy_args(src, tmp_proxy, info.fps, encoder, True), step("proxy", "Gerando proxy 540p…"),
-                              common, "Falha ao gerar o proxy")
-                except Exception:
-                    if encoder != "nvenc" or ctx.is_canceled():
-                        raise
-                    log.warning("proxy com NVENC falhou; tentando libx264")
-                    proxy_run(proxy.proxy_args(src, tmp_proxy, info.fps, "x264", True), step("proxy", "Gerando proxy 540p…"),
-                              common, "Falha ao gerar o proxy")
-                tmp_proxy.replace(files["proxy.mp4"])
-
-            if need_thumbs:
-                if thumbs.exists():
-                    for f in thumbs.glob("*.jpg"):
-                        f.unlink()
-                thumbs.mkdir(exist_ok=True)
-                proxy_run(proxy.thumbs_args(files["proxy.mp4"], thumbs), step("thumbs", "Gerando miniaturas…"),
-                          common, "Falha ao gerar miniaturas")
-            meta_path.write_text(json.dumps({"source_signature": sig, "probe": info.to_dict()}))
-
-    need_faces = not ((pdir / "faces.json").exists() and (pdir / "scenes.json").exists())
+    need_proxy, need_thumbs, need_faces = _media_needs(pdir)
     with Session(engine) as s:
-        if p.prepare_only:
-            # "Preparar de novo" (arquivos limpos): só restaura os arquivos; não refaz transcrição/análise
-            if need_faces:
-                enqueue(s, "reframe", ctx.ref_id)
-        else:
+        if not p.prepare_only:
             enqueue(s, "transcribe", ctx.ref_id, priority=1)
-            if need_faces:
-                enqueue(s, "reframe", ctx.ref_id)  # CPU, em paralelo com a transcrição
+        if need_proxy or need_thumbs:
+            # o reframe precisa do proxy: quem o enfileira é o job "proxy", ao terminar
+            _update_project(ctx.ref_id, media_pending=True)
+            enqueue(s, "proxy", ctx.ref_id, priority=1)
+        elif need_faces:
+            enqueue(s, "reframe", ctx.ref_id)  # CPU, em paralelo com a transcrição
     if p.prepare_only:
-        _update_project(ctx.ref_id, status="ready", stage="done", progress=100, prepare_only=False)
-        ctx.report(100, "Arquivos restaurados", force=True)
+        if not (need_proxy or need_thumbs):
+            _update_project(ctx.ref_id, status="ready", stage="done", progress=100, prepare_only=False)
+            ctx.report(100, "Arquivos restaurados", force=True)
+        else:
+            ctx.report(100, "Áudio pronto; gerando o vídeo de edição…", force=True)
         return
     _update_project(ctx.ref_id, stage="transcribe", progress=0)
-    ctx.report(100, "Vídeo preparado", force=True)
+    ctx.report(100, "Áudio pronto · transcrição na fila", force=True)
+
+
+def _other_proxy_job(pid: int, job_id: int) -> bool:
+    with Session(engine) as s:
+        return s.exec(select(Job.id).where(Job.type == "proxy", Job.ref_id == pid, Job.id != job_id,
+                                           col(Job.status).in_(["queued", "running"])).limit(1)).first() is not None
+
+
+def handle_proxy(ctx: JobContext) -> None:
+    """Proxy 540p + miniaturas, em paralelo com a transcrição. Não mexe na etapa do projeto (a transcrição
+    é quem a conduz), a não ser em "Preparar de novo" (prepare_only), quando este é o último passo."""
+    p = _load_project(ctx.ref_id)
+    pdir = get_settings().project_dir(ctx.ref_id)
+    src = Path(p.source_path)
+    prepare_only = p.prepare_only
+
+    def report(pct: float, msg: str) -> None:
+        ctx.report(pct, msg)
+        if prepare_only:
+            _update_project(ctx.ref_id, progress=round(pct, 1))
+
+    def work() -> None:
+        if not src.is_file():
+            raise RuntimeError(f"Arquivo-fonte não encontrado: {src}")
+        need_proxy, need_thumbs, _ = _media_needs(pdir)
+        weights = [(k, w) for k, w, need in (("proxy", 80, need_proxy), ("thumbs", 20, need_thumbs)) if need]
+        step = proxy.staged(weights or [("proxy", 1)], report)
+        common = {"register_process": ctx.register_process, "is_canceled": ctx.is_canceled, "duration_s": p.duration_s}
+        if need_proxy:
+            tmp_proxy = pdir / "proxy.tmp.mp4"
+            attempts = proxy.proxy_attempts(_encoder(load_user_settings()))
+            for i, (enc, hw) in enumerate(attempts):
+                try:
+                    proxy_run(proxy.proxy_args(src, tmp_proxy, p.fps, enc, p.has_audio, hwdecode=hw),
+                              step("proxy", "Gerando vídeo de edição (540p)…"), common, "Falha ao gerar o proxy")
+                    break
+                except Exception:
+                    if ctx.is_canceled() or i == len(attempts) - 1:
+                        raise
+                    log.warning("proxy (%s, decodificação na %s) falhou; tentando %s", enc, "GPU" if hw else "CPU",
+                                attempts[i + 1])
+            tmp_proxy.replace(pdir / "proxy.mp4")
+        if need_thumbs:
+            thumbs = pdir / "thumbs"
+            if thumbs.exists():
+                for f in thumbs.glob("*.jpg"):
+                    f.unlink()
+            thumbs.mkdir(exist_ok=True)
+            proxy_run(proxy.thumbs_args(pdir / "proxy.mp4", thumbs), step("thumbs", "Gerando miniaturas…"),
+                      common, "Falha ao gerar miniaturas")
+
+    try:
+        if prepare_only:
+            with _project_guard(ctx, "proxy"):
+                work()
+        else:
+            work()
+    except BaseException:
+        if not ctx.interrupted and not _other_proxy_job(ctx.ref_id, ctx.job_id):
+            _update_project(ctx.ref_id, media_pending=False)  # o editor mostra "Preparar de novo"
+        raise
+    if _media_needs(pdir)[2]:
+        with Session(engine) as s:
+            enqueue(s, "reframe", ctx.ref_id)
+    values: dict = {"media_pending": False}
+    if prepare_only:
+        values.update(status="ready", stage="done", progress=100, prepare_only=False)
+    _update_project(ctx.ref_id, **values)
+    ctx.report(100, "Vídeo de edição pronto", force=True)
 
 
 def proxy_run(args: list[str], on_pct, common: dict, msg: str) -> None:
@@ -476,6 +533,15 @@ def _add_ai_cost(project_id: int, kind: str, cost: dict) -> None:
 # ---------------------------------------------------------------------------
 # Reenquadramento: pré-análise de cenas + rostos (Fase 5)
 # ---------------------------------------------------------------------------
+_face_locks: dict[int, threading.Lock] = {}
+_face_locks_guard = threading.Lock()
+
+
+def _face_lock(project_id: int) -> threading.Lock:
+    with _face_locks_guard:
+        return _face_locks.setdefault(project_id, threading.Lock())
+
+
 def ensure_face_analysis(project: Project, report: Callable[[float, str], None], ctx: JobContext) -> tuple[dict, list[float]]:
     pdir = get_settings().project_dir(project.id)  # type: ignore[arg-type]
     proxy_path = pdir / "proxy.mp4"
@@ -483,8 +549,11 @@ def ensure_face_analysis(project: Project, report: Callable[[float, str], None],
         raise RuntimeError("O vídeo do projeto ainda não foi preparado.")
     aspect = (project.width or 16) / (project.height or 9)
     try:
-        faces, cuts = reframer.analyze_project(proxy_path, project.duration_s or 0, pdir, report, ctx.is_canceled,
-                                               ctx.register_process, aspect)
+        # renders em paralelo (e o job reframe) não podem analisar o mesmo projeto ao mesmo tempo:
+        # o segundo espera e reaproveita o faces.json do primeiro
+        with _face_lock(project.id):  # type: ignore[arg-type]
+            faces, cuts = reframer.analyze_project(proxy_path, project.duration_s or 0, pdir, report, ctx.is_canceled,
+                                                   ctx.register_process, aspect)
     except reframer.ReframeCanceled:
         raise JobCanceled() from None
     _update_project(project.id, faces_ready=True)  # type: ignore[arg-type]
@@ -590,15 +659,27 @@ def _advance_render_stage(project_id: int, current_job: int) -> None:
 
 
 def handle_render(ctx: JobContext) -> None:
-    project_id: int | None = None
-    try:
-        with Session(engine) as s:
-            clip = s.get(Clip, ctx.ref_id)
-            project_id = clip.project_id if clip else None
-        _render(ctx)
-    finally:
-        if project_id is not None and not ctx.interrupted:
-            _advance_render_stage(project_id, ctx.job_id)
+    with Session(engine) as s:
+        clip = s.get(Clip, ctx.ref_id)
+        ctx.project_id = clip.project_id if clip else None
+    _render(ctx)
+
+
+def after_render(ctx: JobContext) -> None:
+    """Chamado pelo runner depois do status final do job (sucesso, erro ou cancelamento)."""
+    if ctx.project_id is not None:
+        _advance_render_stage(ctx.project_id, ctx.job_id)
+
+
+# renders em paralelo: escolher o nome do MP4 e movê-lo para lá é uma operação só
+_output_lock = threading.Lock()
+
+
+def _output_path(out_dir: Path, clip: Clip) -> Path:
+    out = out_dir / renderer.output_name(clip.score, clip.title or "corte")
+    if out.exists() and str(out) != clip.output_path:
+        out = out.with_name(f"{out.stem}_{clip.id}.mp4")  # outro corte já usa esse nome
+    return out
 
 
 def _render(ctx: JobContext) -> None:
@@ -634,9 +715,6 @@ def _render(ctx: JobContext) -> None:
 
         out_dir = export_dir_for(project)
         out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / renderer.output_name(clip.score, clip.title or "corte")
-        if out.exists() and str(out) != clip.output_path:
-            out = out.with_name(f"{out.stem}_{clip.id}.mp4")  # outro corte já usa esse nome
 
         # cache: mesmo conteúdo (spec + legenda + fonte) → não renderiza de novo
         key = hashlib.sha256(json.dumps({
@@ -648,8 +726,10 @@ def _render(ctx: JobContext) -> None:
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
         old_out = Path(clip.output_path) if clip.output_path else None
         if meta.get("hash") == key and old_out and old_out.exists():
-            if old_out != out:
-                old_out.replace(out)
+            with _output_lock:
+                out = _output_path(out_dir, clip)
+                if old_out != out:
+                    old_out.replace(out)
             ctx.report(100, "Sem mudanças desde o último render (cache)", force=True)
         else:
             tmp = cdir / "render.tmp.mp4"
@@ -679,7 +759,9 @@ def _render(ctx: JobContext) -> None:
                     raise
                 log.warning("render com NVENC falhou; tentando libx264")
                 run("x264")
-            shutil.move(str(tmp), out)
+            with _output_lock:
+                out = _output_path(out_dir, clip)
+                shutil.move(str(tmp), out)
             meta_path.write_text(json.dumps({"hash": key, "encoder": spec.encoder, "mode": mode}))
             if old_out and old_out != out and old_out.exists() and old_out.parent == out_dir:
                 old_out.unlink()  # título/nota mudou → apaga o arquivo antigo deste corte
@@ -919,6 +1001,7 @@ HANDLERS: dict[str, Callable[[JobContext], None]] = {
     "review": handle_review,
     "download": handle_download,
     "probe_proxy": handle_probe_proxy,
+    "proxy": handle_proxy,
     "transcribe": handle_transcribe,
     "analyze": handle_analyze,
     "render": handle_render,
@@ -932,3 +1015,6 @@ def handle_publish(ctx: JobContext) -> None:
 
 
 HANDLERS["publish"] = handle_publish
+
+# depois do status final gravado (runner._after_finish)
+AFTER_FINISH: dict[str, Callable[[JobContext], None]] = {"render": after_render}

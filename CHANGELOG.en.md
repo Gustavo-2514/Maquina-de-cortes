@@ -24,6 +24,13 @@ and the project uses [semantic versioning](https://semver.org/).
   audit) or **posted directly**, with caption, visibility, interactions and the commercial content disclosure TikTok
   requires. The processing status shows on the clip. Setup in `docs/PUBLICAR.en.md`.
 
+### Changed
+
+- **Analysis ~34% faster.** Transcription starts as soon as the audio is extracted (seconds) instead of waiting
+  for the editing video, which is now built in parallel, decoded on the GPU and capped at 30 fps. Clips render
+  two at a time, and a render no longer blocks another project's transcription. On a 21-min 1080p60 video with
+  10 clips, total time dropped from ~12 min to ~8 min.
+
 ### Fixed
 
 - **Try again** after an AI analysis error now resumes from the window that failed: answers for windows already

@@ -38,6 +38,11 @@ export function useServerEvents() {
       qc.setQueryData<Project[]>(projectsKey, (old) => (old ? upsertProject(old, p) : old))
       const prev = qc.getQueryData<Project>(projectKey(p.id))
       if (!prev || prev.updated_at <= p.updated_at) qc.setQueryData(projectKey(p.id), p)
+      // proxy/miniaturas (job paralelo à transcrição) ficaram prontos
+      if (prev?.media_pending && !p.media_pending) {
+        qc.invalidateQueries({ queryKey: ['project-files', p.id] })
+        qc.invalidateQueries({ queryKey: ['thumbs', p.id] })
+      }
       // análise terminou → buscar transcrição e a lista nova de cortes (a reanálise apaga sugestões antigas)
       if (p.status === 'ready' && prev?.status !== 'ready') {
         qc.invalidateQueries({ queryKey: ['project-files', p.id] })

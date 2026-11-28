@@ -205,7 +205,8 @@ export default function ProjectPage() {
   const navigate = useNavigate()
   const { data: p, isLoading, error } = useProject(id)
   const hasTranscript = !!p && (p.status === 'ready' || ['analyze', 'render', 'done'].includes(p.stage))
-  const proxyReady = hasTranscript || p?.stage === 'transcribe'
+  // o proxy sai em paralelo com a transcrição (job "proxy"): pronto quando media_pending volta a false
+  const proxyReady = !!p && !p.media_pending && (hasTranscript || p.stage === 'transcribe')
   const { data: transcript, isLoading: tLoading } = useTranscript(id, hasTranscript)
   const { rename, remove } = useProjectActions()
   const { data: jobs } = useJobs()
@@ -296,7 +297,7 @@ export default function ProjectPage() {
       </div>
     )
 
-  const activeJobs = jobs?.filter((j) => j.ref_id === p.id && ['probe_proxy', 'transcribe', 'analyze'].includes(j.type) && ['queued', 'running'].includes(j.status)) ?? []
+  const activeJobs = jobs?.filter((j) => j.ref_id === p.id && ['probe_proxy', 'proxy', 'transcribe', 'analyze'].includes(j.type) && ['queued', 'running'].includes(j.status)) ?? []
   const langLabel = (code: string) => LANGUAGES.find(([c]) => c === code)?.[1] ?? code
 
   return (
@@ -369,7 +370,7 @@ export default function ProjectPage() {
         </Button>
       </header>
 
-      {p.status === 'ready' && files && !files.proxy && (
+      {p.status === 'ready' && !p.media_pending && files && !files.proxy && (
         <div className="mx-8 mt-6 flex items-center gap-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm">
           <AlertTriangle className="size-4 shrink-0 text-warning" />
           <span className="flex-1">
@@ -429,7 +430,7 @@ export default function ProjectPage() {
                   <p className="text-xs text-muted-foreground">
                     {p.stage === 'render'
                       ? 'Renderizando os cortes — acompanhe cada um na lista ao lado ou na Fila.'
-                      : (activeJobs.find((j) => j.status === 'running')?.message ?? 'Na fila…')}
+                      : ((activeJobs.find((j) => j.status === 'running' && j.type !== 'proxy') ?? activeJobs.find((j) => j.status === 'running'))?.message ?? 'Na fila…')}
                   </p>
                 )}
               </CardContent>

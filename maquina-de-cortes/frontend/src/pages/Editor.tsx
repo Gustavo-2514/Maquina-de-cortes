@@ -270,7 +270,7 @@ export default function EditorPage() {
     )
   if (!clip || !project || !draft || loadedId !== clip.id || !style)
     return <p className="p-8 text-sm text-muted-foreground">Carregando editor…</p>
-  if (!project.width || project.stage === 'probe' || project.stage === 'proxy')
+  if (!project.width || project.stage === 'probe' || project.stage === 'proxy' || project.media_pending)
     return <p className="p-8 text-sm text-muted-foreground">O vídeo deste projeto está sendo preparado… a página abre sozinha quando terminar.</p>
   if (files && !files.proxy)
     return (

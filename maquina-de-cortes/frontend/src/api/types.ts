@@ -98,6 +98,8 @@ export interface Project {
   detected_language: string
   word_count: number
   faces_ready: boolean
+  /** proxy + miniaturas sendo gerados em paralelo com a transcrição */
+  media_pending: boolean
   ai_cost_json: string
   created_at: string
   updated_at: string

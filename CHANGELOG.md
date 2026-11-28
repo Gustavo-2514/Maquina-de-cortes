@@ -22,6 +22,13 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
   auditoria) ou **postando direto**, com legenda, visibilidade, interações e aviso de conteúdo comercial, como o
   TikTok exige. O status do processamento aparece no corte. Passo a passo em `docs/PUBLICAR.md`.
 
+### Alterado
+
+- **Análise ~34% mais rápida.** A transcrição começa assim que o áudio é extraído (segundos), em vez de esperar o
+  vídeo de edição; ele agora é gerado em paralelo, decodificado na placa de vídeo e a 30 fps. Os cortes são
+  renderizados dois de cada vez, e um render não trava mais a transcrição de outro projeto. Num vídeo de 21 min
+  (1080p60) com 10 cortes, o tempo total caiu de ~12 min para ~8 min.
+
 ### Corrigido
 
 - **Tentar de novo** após erro na análise da IA agora retoma do trecho que falhou: as respostas dos trechos já

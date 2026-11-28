@@ -16,14 +16,33 @@ PEAKS_PER_SECOND = 100
 THUMB_EVERY_S = 10
 
 
-def proxy_args(source: Path, out: Path, fps: float | None, encoder: str, has_audio: bool) -> list[str]:
-    g = str(max(1, round(fps or 30)))  # keyframe a cada ~1 s → seek rápido no editor
+PROXY_MAX_FPS = 30  # editor e análise de rostos (5 fps) não ganham nada com 60 fps; metade do trabalho
+
+
+def proxy_args(source: Path, out: Path, fps: float | None, encoder: str, has_audio: bool,
+               hwdecode: bool = False) -> list[str]:
+    """Proxy 540p (≤ 30 fps) para o editor. `hwdecode`: decodifica e redimensiona na GPU (NVDEC + scale_cuda)
+    — com fonte AV1/HEVC a decodificação na CPU ocupava todos os núcleos. Exige encoder NVENC."""
+    fps_filter = f"fps={PROXY_MAX_FPS}," if fps and fps > PROXY_MAX_FPS + 0.5 else ""
+    g = str(max(1, round(min(fps or 30, PROXY_MAX_FPS))))  # keyframe a cada ~1 s → seek rápido no editor
     v = (["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "30", "-b:v", "0"]
          if encoder == "nvenc" else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"])
     a = ["-c:a", "aac", "-b:a", "96k", "-ac", "2"] if has_audio else ["-an"]
-    return ["-i", str(source), "-map", "0:v:0", *(["-map", "0:a:0"] if has_audio else []),
-            "-vf", "scale=-2:'min(540,ih)':flags=bicubic,format=yuv420p", *v, "-g", g, "-keyint_min", g,
-            *a, "-movflags", "+faststart", str(out)]
+    if hwdecode and encoder == "nvenc":
+        inp = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-i", str(source)]
+        vf = f"{fps_filter}scale_cuda=-2:'min(540,ih)':format=yuv420p"
+    else:
+        inp = ["-i", str(source)]
+        vf = f"{fps_filter}scale=-2:'min(540,ih)':flags=bicubic,format=yuv420p"
+    return [*inp, "-map", "0:v:0", *(["-map", "0:a:0"] if has_audio else []),
+            "-vf", vf, *v, "-g", g, "-keyint_min", g, *a, "-movflags", "+faststart", str(out)]
+
+
+def proxy_attempts(encoder: str) -> list[tuple[str, bool]]:
+    """Ordem de tentativas (encoder, hwdecode): GPU inteira → só NVENC → libx264."""
+    if encoder == "nvenc":
+        return [("nvenc", True), ("nvenc", False), ("x264", False)]
+    return [("x264", False)]
 
 
 def audio_args(source: Path, out: Path) -> list[str]:

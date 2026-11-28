@@ -50,6 +50,7 @@ export const FORMAT_LABELS = { best: 'Melhor', '1080p': '1080p', '720p': '720p',
 export const JOB_TYPE_LABELS: Record<string, string> = {
   download: 'Download',
   probe_proxy: 'Preparar vídeo',
+  proxy: 'Vídeo de edição',
   transcribe: 'Transcrição',
   analyze: 'Análise (IA)',
   reframe: 'Análise de rostos',

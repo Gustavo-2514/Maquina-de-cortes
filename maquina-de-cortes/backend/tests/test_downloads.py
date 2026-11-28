@@ -146,9 +146,10 @@ def test_queue_claim_cancel_retry_recover():
         b = enqueue(s, "download", 2, priority=5)
         g = enqueue(s, "render", 3)
         assert g.uses_gpu and not a.uses_gpu
-        first = claim(s, gpu=False, exclude_ids=set())
+        first = claim(s, "light", exclude_ids=set())
         assert first and first.id == b.id  # prioridade maior primeiro
-        assert claim(s, gpu=True, exclude_ids=set()).id == g.id  # type: ignore[union-attr]
+        assert claim(s, "ml", exclude_ids=set()) is None  # render não é do slot de ML
+        assert claim(s, "encode", exclude_ids=set()).id == g.id  # type: ignore[union-attr]
         # recover: running → queued
         assert recover_interrupted(s) >= 2
         s.refresh(b)

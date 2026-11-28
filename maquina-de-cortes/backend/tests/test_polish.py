@@ -59,6 +59,21 @@ def _old(path: Path, days: int) -> None:
     os.utime(path, (t, t))
 
 
+def _run_queued(job_type: str, pid: int) -> None:
+    with Session(engine) as s:
+        job = s.exec(select(Job).where(Job.type == job_type, Job.ref_id == pid, Job.status == "queued")).first()
+        assert job, f"nenhum job {job_type} na fila"
+        job.status = "running"
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        ctx = tasks.JobContext(job)
+    runner._execute(ctx)
+    with Session(engine) as s:
+        done = s.get(Job, ctx.job_id)
+        assert done and done.status == "done", done.error_detail if done else ""
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg ausente")
 def test_storage_cleanup_and_prepare(tmp_path):
     data = get_settings().data_dir
@@ -69,14 +84,8 @@ def test_storage_cleanup_and_prepare(tmp_path):
     with TestClient(app) as c:
         p = c.post("/api/projects", json={"local_path": str(src), "analyze": {}}).json()
         pid = p["id"]
-        with Session(engine) as s:  # roda só a preparação
-            job = s.exec(select(Job).where(Job.type == "probe_proxy", Job.ref_id == pid)).first()
-            job.status = "running"  # type: ignore[union-attr]
-            s.add(job)
-            s.commit()
-            s.refresh(job)
-            ctx = tasks.JobContext(job)  # type: ignore[arg-type]
-        runner._execute(ctx)
+        _run_queued("probe_proxy", pid)  # roda só a preparação (áudio → transcrição na fila; proxy em paralelo)
+        _run_queued("proxy", pid)
         with Session(engine) as s:
             for j in s.exec(select(Job).where(Job.ref_id == pid, Job.status == "queued")).all():
                 s.delete(j)  # não roda transcrição de verdade neste teste
@@ -109,14 +118,11 @@ def test_storage_cleanup_and_prepare(tmp_path):
         thumb_mtime = next((pdir / "thumbs").glob("*.jpg")).stat().st_mtime
         assert c.post(f"/api/projects/{pid}/prepare").json()["status"] == "processing"
         assert c.post(f"/api/projects/{pid}/prepare").status_code == 409  # já em andamento
+        _run_queued("probe_proxy", pid)
+        assert c.get(f"/api/projects/{pid}").json()["media_pending"] is True  # proxy ainda na fila
         with Session(engine) as s:
-            job = s.exec(select(Job).where(Job.type == "probe_proxy", Job.ref_id == pid, Job.status == "queued")).first()
-            job.status = "running"  # type: ignore[union-attr]
-            s.add(job)
-            s.commit()
-            s.refresh(job)
-            ctx = tasks.JobContext(job)  # type: ignore[arg-type]
-        runner._execute(ctx)
+            assert not s.exec(select(Job).where(Job.type == "transcribe", Job.ref_id == pid, Job.status == "queued")).first()
+        _run_queued("proxy", pid)
         files = c.get(f"/api/projects/{pid}/files").json()
         assert files["proxy"] and files["audio"]
         assert next((pdir / "thumbs").glob("*.jpg")).stat().st_mtime == thumb_mtime  # miniaturas não refeitas

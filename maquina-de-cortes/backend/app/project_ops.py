@@ -14,7 +14,7 @@ from .queue import active_job_for, cancel_job, enqueue
 from .schemas import AnalysisOptions
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".ts", ".wmv", ".mpg", ".mpeg", ".3gp"}
-PIPELINE_JOBS = ("probe_proxy", "transcribe", "analyze", "reframe")
+PIPELINE_JOBS = ("probe_proxy", "proxy", "transcribe", "analyze", "reframe")
 
 
 class ProjectError(Exception):

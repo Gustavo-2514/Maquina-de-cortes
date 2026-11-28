@@ -41,7 +41,7 @@ class Download(SQLModel, table=True):
 
 class Job(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
-    type: str = Field(index=True)  # download|probe_proxy|transcribe|analyze|reframe|render
+    type: str = Field(index=True)  # download|probe_proxy|proxy|transcribe|analyze|reframe|render|…
     ref_id: int  # download_id / project_id / clip_id
     status: str = Field(default="queued", index=True)  # queued|running|done|error|canceled
     progress: float = 0
@@ -83,6 +83,8 @@ class Project(SQLModel, table=True):
     # custo da IA paga (Claude): {"analysis": {...última}, "reviews_usd": x, "total_usd": y}
     ai_cost_json: str = "{}"
     prepare_only: bool = False  # job atual só restaura arquivos limpos (não refaz transcrição/análise)
+    # proxy + miniaturas sendo gerados em paralelo com a transcrição (job "proxy"); o editor espera
+    media_pending: bool = False
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now, index=True)
 
@@ -141,8 +143,24 @@ class CaptionStyle(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=now, index=True)
 
 
-# "reframe" (cenas + rostos) roda na CPU: fica no slot leve, em paralelo com a transcrição na GPU
-# post_pack usa o Ollama (VRAM) → slot pesado, um por vez
-GPU_JOB_TYPES = {"transcribe", "analyze", "render", "post_pack"}
+# Slots do worker (cada um com sua fila e seu limite de jobs simultâneos):
+# - "ml": Whisper e Ollama ocupam muita VRAM → um por vez (post_pack usa o Ollama).
+# - "encode": render (NVENC usa pouca VRAM e a placa aceita várias sessões) → 2 ao mesmo tempo, em
+#   paralelo com a transcrição/análise de outro projeto.
+# - "light": download, probe, proxy (NVDEC/NVENC, sem modelo na VRAM), reframe (CPU), review e publish (rede).
+ML_JOB_TYPES = {"transcribe", "analyze", "post_pack"}
+ENCODE_JOB_TYPES = {"render"}
+# só informativo (ícone de GPU na Fila)
+GPU_JOB_TYPES = ML_JOB_TYPES | ENCODE_JOB_TYPES | {"proxy"}
+# jobs que preparam os arquivos do projeto: render/capa esperam por eles (precisam de proxy + rostos)
+PREP_JOB_TYPES = {"probe_proxy", "proxy", "reframe"}
+
+
+def slot_of(job_type: str) -> str:
+    if job_type in ML_JOB_TYPES:
+        return "ml"
+    if job_type in ENCODE_JOB_TYPES:
+        return "encode"
+    return "light"
 # review = Claude pela internet e publish = envio para as redes: slot leve (rede, não GPU)
 CLIP_JOB_TYPES = {"render", "post_pack", "review", "publish"}  # ref_id = id do corte
