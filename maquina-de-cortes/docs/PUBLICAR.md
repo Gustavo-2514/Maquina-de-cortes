@@ -9,7 +9,7 @@ do **Pacote para postar**. Tudo fica no seu computador: as credenciais e o acess
 | Rede | Situação |
 |---|---|
 | YouTube Shorts | ✅ Pronto |
-| TikTok | 🗺️ Planejado: veja o [plano](#plano-tiktok) |
+| TikTok | ✅ Pronto (rascunho e postagem direta): veja [TikTok](#tiktok) |
 | Instagram Reels | Ainda não planejado |
 
 ## YouTube Shorts
@@ -92,45 +92,74 @@ Cortes de até 3 minutos em 9:16 viram Shorts automaticamente.
   `POST /api/clips/{id}/publish`.
 - `backend/app/worker/publish.py`: job `publish` (slot leve, sem GPU). O resultado fica em `Clip.publish_json`.
 
-<a id="plano-tiktok"></a>
-## Plano: TikTok (próxima fase)
+<a id="tiktok"></a>
+## TikTok
 
-A estrutura já está pronta para a segunda rede: job `publish` com `platform`, `social.json` por plataforma e
-`Clip.publish_json` por plataforma.
+Dois jeitos de enviar, escolhidos na hora:
 
-**API**: [Content Posting API](https://developers.tiktok.com/doc/content-posting-api-get-started) com
-[Login Kit](https://developers.tiktok.com/doc/login-kit-web) (OAuth 2.0 + PKCE).
+| Modo | Como funciona | Sem auditoria do TikTok |
+|---|---|---|
+| **Rascunho** (recomendado) | O vídeo chega nas **notificações do app do TikTok**. Você abre no celular, coloca som, legenda e publica. A legenda do pacote vai para a área de transferência quando você envia. | ✅ Funciona normalmente (até 5 rascunhos pendentes a cada 24 h) |
+| **Postar direto** | Posta com a legenda, a visibilidade e as interações escolhidas no app. | ⚠️ Só com a conta **privada** e visível só para você ("Só eu") |
 
-**Passos para você (no TikTok for Developers)**
+### 1. Crie o app no TikTok for Developers (uma vez, uns 10 min, grátis)
 
-1. Criar uma conta em developers.tiktok.com e um app. O app pede ícone, descrição, termos e política de
-   privacidade: dá para usar páginas simples, por exemplo um GitHub Pages.
-2. Adicionar os produtos **Login Kit** e **Content Posting API**, e pedir os escopos `user.info.basic`,
-   `video.upload` e `video.publish`.
-3. Cadastrar o endereço de retorno. O TikTok exige um endereço registrado exatamente igual e não tem a exceção de
-   loopback do Google. A primeira coisa a testar é se ele aceita `http://127.0.0.1:8000/...` no modo sandbox. Se
-   não aceitar, o caminho é uma página HTTPS fixa (GitHub Pages) que só repassa o `code` para o app local.
-4. Adicionar a própria conta como **usuário de teste** do sandbox.
+1. Entre em [developers.tiktok.com](https://developers.tiktok.com/apps) com a sua conta e clique em
+   **Connect an app**. Preencha nome, ícone, categoria e descrição. Plataforma: **Desktop**.
+   - O TikTok pede links de termos de uso e de política de privacidade. Para uso pessoal, uma página simples
+     (por exemplo, no GitHub Pages) basta.
+2. Em **Products**, adicione **Login Kit** e **Content Posting API**. Para postar direto, ligue também o
+   **Direct Post** da Content Posting API.
+3. Em **Scopes**, confira se estão lá: `user.info.basic`, `video.upload` e `video.publish`.
+4. No **Login Kit → Redirect URI** (Desktop), cadastre **exatamente** o endereço mostrado no app em
+   Configurações → Redes sociais → TikTok:
+   `http://127.0.0.1:8000/api/social/tiktok/callback`
+   (se você mudou a porta com `MDC_PORT`, use a sua porta).
+5. Para usar sem esperar a revisão do app, abra **Sandbox**, crie um sandbox, adicione a sua conta como
+   **Target user** e use o Client key/secret do sandbox. Se preferir, envie o app para revisão (**Submit for review**).
+6. Copie o **Client key** e o **Client secret**.
 
-**Implementação no app (como foi no YouTube)**
+### 2. Conecte a conta
 
-1. `services/tiktok.py`:
-   - OAuth: `https://www.tiktok.com/v2/auth/authorize/` e `POST https://open.tiktokapis.com/v2/oauth/token/`
-     (access token de 24 h, refresh de 365 dias).
-   - `POST /v2/post/publish/creator_info/query/` para saber quais visibilidades e interações a conta aceita
-     (o TikTok exige mostrar essas opções antes de postar).
-   - Envio do arquivo: `POST /v2/post/publish/video/init/` com `source: FILE_UPLOAD`, `video_size`, `chunk_size`
-     e `total_chunk_count`, depois `PUT` na `upload_url` em blocos de 5 a 64 MB com `Content-Range`.
-   - Acompanhar com `POST /v2/post/publish/status/fetch/` até `PUBLISH_COMPLETE` ou `SEND_TO_USER_INBOX`.
-2. Dois modos de envio, à escolha na hora de publicar:
-   - **Rascunho** (`/v2/post/publish/inbox/video/init/`, escopo `video.upload`): o vídeo cai nas notificações do
-     app do TikTok e você finaliza pelo celular (escolhe som, capa e publica). Funciona mesmo sem auditoria.
-   - **Postar direto** (`/v2/post/publish/video/init/`, escopo `video.publish`): legenda + hashtags do pacote.
-     Sem a auditoria do TikTok, só aceita `privacy_level: SELF_ONLY` (só você vê).
-3. Configurações: um cartão do TikTok igual ao do YouTube (Client key + Client secret, conectar, desconectar).
-4. Painel do corte: botão "Enviar ao TikTok" com a escolha rascunho ou postar e as opções vindas do
-   `creator_info` (visibilidade, permitir comentários, dueto e stitch).
-5. Testes com a API simulada, como em `tests/test_youtube.py`.
+**Configurações → Redes sociais → TikTok**: cole o Client key e o Client secret, clique em **Salvar** e em
+**Conectar conta**. Na tela do TikTok, deixe todas as permissões ligadas.
 
-**Limites conhecidos**: sem auditoria, só posts privados e no máximo 5 usuários no app; uns 6 pedidos de envio por
-minuto por conta; o TikTok pode limitar quantos posts por dia uma conta faz pela API.
+### 3. Envie
+
+Em um corte renderizado, clique em **Postar** e, no fim do painel, em **Enviar ao TikTok**:
+
+- **Rascunho**: clique em **Enviar rascunho**. Quando terminar, abra as notificações do app do TikTok.
+- **Postar direto**: o app consulta a conta na hora e mostra o nome, as visibilidades permitidas e as interações.
+  Como o TikTok exige, a visibilidade não vem escolhida, comentários, dueto e stitch vêm desligados, e há o aviso
+  de conteúdo comercial e o termo de uso de música. A capa usa o quadro escolhido no pacote.
+
+Depois do envio, o TikTok processa o vídeo, o que pode levar alguns minutos. O status aparece no corte e o botão
+↻ atualiza. Quando o post fica público, o link aparece.
+
+### Limites do TikTok
+
+- **Sem auditoria**: postar direto só funciona com a conta privada, e o post fica "Só eu". O rascunho não tem
+  essa trava. A auditoria é pedida no próprio portal, mas o TikTok aprova só apps para o público, não ferramentas
+  pessoais. Por isso o **Rascunho** é o caminho recomendado.
+- Uns 15 posts por dia por conta, somando todos os apps; 6 envios por minuto; 5 rascunhos pendentes a cada 24 h.
+- Vídeo de 23 a 60 fps, até 10 min (a conta pode ter limite menor; o app avisa).
+- O token de acesso dura 2 h e é renovado sozinho; a conexão vale até 6 meses sem uso.
+
+### Problemas comuns
+
+| Mensagem | O que fazer |
+|---|---|
+| Erro de `redirect_uri` na tela do TikTok | O endereço cadastrado não é igual ao do app. Copie de Configurações. |
+| "App do TikTok sem auditoria só posta direto em conta privada" | Use o Rascunho ou deixe a conta privada antes de postar. |
+| "Já há 5 rascunhos esperando no inbox" | Finalize ou descarte rascunhos no app do TikTok. |
+| "A conta não autorizou este tipo de envio" | Reconecte e deixe todas as permissões ligadas. |
+
+### Como funciona por dentro
+
+- `backend/app/services/tiktok.py`: OAuth de desktop (PKCE com SHA-256 em **hex**, como o TikTok exige),
+  renovação do token (o refresh token muda a cada renovação e o novo é gravado na hora), `creator_info`, envio
+  `FILE_UPLOAD` (até 64 MB num bloco só; acima disso, blocos de 10 MB com o último levando o resto), repetição em
+  erro 5xx e polling de `status/fetch`.
+- Job `publish` com `platform: "tiktok"`: espera até 5 min pelo status final. Se o TikTok ainda estiver
+  processando, o job termina e o botão ↻ (`POST /api/clips/{id}/publish/tiktok/refresh`) consulta de novo.
+  O `upload_url` vale 1 h, então um envio interrompido recomeça do zero.

@@ -362,3 +362,26 @@ Registro de escolhas onde a especificação era ambígua ou o ambiente exigiu ad
   `requested_privacy` fica salvo); cota de 10.000 unidades/dia ≈ 6 envios. Capa personalizada não é enviada (a API
   não troca capa de Shorts).
 - **TikTok**: planejado em `docs/PUBLICAR.md` (Content Posting API; modo rascunho no inbox funciona sem auditoria).
+
+## Publicação direta no TikTok (2026-11-28)
+
+- **Login Kit for Desktop**: redirect no loopback (`http://127.0.0.1:<MDC_PORT>/api/social/tiktok/callback`,
+  cadastrado igual no portal) + PKCE obrigatório, com o `code_challenge` em **hex** do SHA-256 (diferente do
+  Google, que usa base64url). O `state` guarda a plataforma: um state do TikTok não vale no callback do YouTube.
+- **Escopos** `user.info.basic`, `video.upload` e `video.publish`. O usuário pode negar alguns, então os concedidos
+  ficam em `account.scopes` e a UI só oferece os modos permitidos.
+- **Tokens**: access de 2 h; o refresh **gira** a cada renovação (o antigo morre na hora), então o novo é gravado na
+  mesma operação. `refresh_expires_at` vencido ou `invalid_grant` marcam a conta como expirada.
+- **Dois modos**: `inbox` (rascunho, `video.upload`) é o padrão porque funciona com app sem auditoria e conta
+  pública; `direct` (`video.publish`) consulta `creator_info` na hora (no diálogo e de novo no job) e valida a
+  visibilidade, as interações desativadas pela conta e a duração máxima. A UI segue as regras de UX do TikTok:
+  visibilidade sem padrão, interações desligadas, divulgação comercial ("Sua marca" / "Conteúdo de marca"; conteúdo
+  de marca não pode ser "Só eu"), termo de uso de música, nome da conta e preview.
+- **Envio**: `FILE_UPLOAD`; até 64 MB vai num bloco só, acima disso blocos de 10 MB com contagem arredondada para
+  baixo (o último absorve o resto, até 128 MB). O PUT não leva `Authorization`. 416 reposiciona pelo
+  `Content-Range` da resposta. O `upload_url` vale 1 h, então não há retomada após reinício: o job recomeça do zero.
+- **Status**: polling de `status/fetch` por até 5 min. Se ainda estiver processando, o job termina com
+  `status: PROCESSING_*` e `POST /clips/{id}/publish/tiktok/refresh` atualiza depois. O link do post só existe
+  quando o TikTok devolve `publicaly_available_post_id` (post público depois da moderação).
+- `publish_json` por plataforma; o lock no worker evita que os jobs de YouTube e TikTok do mesmo corte (slot leve,
+  2 vagas) se sobrescrevam.

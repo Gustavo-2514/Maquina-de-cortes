@@ -15,7 +15,12 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
   Google e conecte o canal; em cada corte renderizado, **Postar → Publicar no YouTube** envia o MP4 com o título,
   a descrição e as hashtags da aba Shorts do pacote. O envio entra na fila com progresso, pode ser cancelado e
   continua de onde parou se o app fechar no meio. O link do vídeo fica no corte. Passo a passo e limites do
-  YouTube (privado até a auditoria, uns 6 envios por dia) em `docs/PUBLICAR.md`, que também traz o plano do TikTok.
+  YouTube (privado até a auditoria, uns 6 envios por dia) em `docs/PUBLICAR.md`.
+- **Enviar ao TikTok direto do app.** Conecte a conta em **Configurações → Redes sociais** (Client key e Client
+  secret de um app do TikTok for Developers) e, em cada corte renderizado, use **Postar → Enviar ao TikTok**:
+  como **rascunho** (o vídeo chega nas notificações do app do TikTok e você finaliza no celular; funciona sem
+  auditoria) ou **postando direto**, com legenda, visibilidade, interações e aviso de conteúdo comercial, como o
+  TikTok exige. O status do processamento aparece no corte. Passo a passo em `docs/PUBLICAR.md`.
 
 ### Corrigido
 

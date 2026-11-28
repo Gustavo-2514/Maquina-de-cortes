@@ -362,3 +362,26 @@ Record of choices where the specification was ambiguous or the environment requi
 - **Accepted limits**: unaudited projects get videos locked as private (the UI warns; `requested_privacy` is kept);
   10,000 quota units/day ≈ 6 uploads. Custom thumbnails aren't uploaded (the API can't change a Short's thumbnail).
 - **TikTok**: planned in `docs/PUBLICAR.en.md`.
+
+## Direct publishing to TikTok (2026-11-28)
+
+- **Login Kit for Desktop**: loopback redirect (`http://127.0.0.1:<MDC_PORT>/api/social/tiktok/callback`, registered
+  verbatim) + mandatory PKCE with a **hex** SHA-256 `code_challenge` (unlike Google's base64url). The `state`
+  stores the platform, so a TikTok state isn't valid on the YouTube callback.
+- **Scopes** `user.info.basic`, `video.upload`, `video.publish`. Users may deny some, so the granted ones are kept in
+  `account.scopes` and the UI only offers allowed modes.
+- **Tokens**: 2 h access token; the refresh token **rotates** on every refresh, so the new one is saved in the same
+  write. An expired `refresh_expires_at` or `invalid_grant` marks the account as expired.
+- **Two modes**: `inbox` (draft, `video.upload`) is the default because it works with an unaudited app and a public
+  account; `direct` (`video.publish`) queries `creator_info` fresh (in the dialog and again in the job) and checks
+  privacy options, account-disabled interactions and max duration. The UI follows TikTok's UX rules: no default
+  visibility, interactions off, commercial disclosure (branded content can't be "Only me"), music usage
+  confirmation, account name and preview.
+- **Upload**: `FILE_UPLOAD`, a single chunk up to 64 MB, otherwise 10 MB chunks with a floored count (the last one
+  takes the remainder, up to 128 MB). No `Authorization` on the PUT. A 416 repositions from the response
+  `Content-Range`. The `upload_url` lasts 1 h, so there's no resume after a restart: the job starts over.
+- **Status**: `status/fetch` polling for up to 5 min. If it's still processing, the job finishes with
+  `PROCESSING_*` and `POST /clips/{id}/publish/tiktok/refresh` updates it later. The post link only exists once
+  TikTok returns `publicaly_available_post_id` (public post after moderation).
+- Per-platform `publish_json`; a worker lock keeps the YouTube and TikTok jobs of one clip (light slot, 2 workers)
+  from overwriting each other.

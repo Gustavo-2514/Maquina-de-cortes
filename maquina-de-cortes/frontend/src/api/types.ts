@@ -198,6 +198,19 @@ export interface PublishInfo {
     at: string
     rendered_at: string | null
   }
+  tiktok?: {
+    publish_id: string
+    mode: 'inbox' | 'direct'
+    status: string // PROCESSING_UPLOAD | SEND_TO_USER_INBOX | PUBLISH_COMPLETE | FAILED
+    privacy_level: string
+    account: string
+    username: string
+    post_id: string
+    url: string
+    error?: string
+    at: string
+    rendered_at: string | null
+  }
 }
 
 /** Pacote para postar (Clip.post_json). */

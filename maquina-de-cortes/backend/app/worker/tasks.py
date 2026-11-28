@@ -925,7 +925,10 @@ HANDLERS: dict[str, Callable[[JobContext], None]] = {
     "reframe": handle_reframe,
 }
 
-# publish.py importa JobContext daqui: registra no fim para evitar import circular
-from .publish import handle_publish  # noqa: E402
+def handle_publish(ctx: JobContext) -> None:
+    from .publish import handle_publish as run  # publish.py importa JobContext daqui: import tardio evita o ciclo
+
+    run(ctx)
+
 
 HANDLERS["publish"] = handle_publish

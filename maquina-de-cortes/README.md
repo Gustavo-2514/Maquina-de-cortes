@@ -317,7 +317,7 @@ O app mostra o **tempo estimado** antes de começar. Clique em **Analisar**.
 
 **9. Exportar tudo (.zip).** Baixa os MP4 + as capas + `textos.csv` (abre no Excel ou Planilhas Google) + `textos.txt` (para copiar e colar).
 
-**10. Publicar no YouTube (opcional).** Conecte seu canal em **Configurações → Redes sociais** e, em cada corte renderizado, use **Postar → Publicar no YouTube**: o MP4 sobe direto com o título, a descrição e as hashtags do pacote. Passo a passo e limites (o vídeo fica privado até a auditoria do Google; uns 6 envios por dia) em [docs/PUBLICAR.md](docs/PUBLICAR.md). O TikTok vem a seguir.
+**10. Publicar no YouTube e no TikTok (opcional).** Conecte suas contas em **Configurações → Redes sociais** e, em cada corte renderizado, use **Postar**: o MP4 sobe direto para o YouTube (com título, descrição e hashtags do pacote) e para o TikTok (como rascunho no app ou postado direto). Passo a passo e limites de cada rede em [docs/PUBLICAR.md](docs/PUBLICAR.md).
 
 > O app **nunca posta sozinho**: só publica quando você clica em Publicar.
 

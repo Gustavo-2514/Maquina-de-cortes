@@ -17,8 +17,12 @@ and the project uses [semantic versioning](https://semver.org/).
   connect your channel; on each rendered clip, **Post → Publish to YouTube** uploads the MP4 with the title,
   description and hashtags from the pack's Shorts tab. The upload goes to the queue with progress, can be
   canceled, and resumes where it stopped if the app closes mid-upload. The video link is saved on the clip. Setup
-  and YouTube limits (private until the audit, ~6 uploads a day) in `docs/PUBLICAR.en.md`, which also has the
-  TikTok plan.
+  and YouTube limits (private until the audit, ~6 uploads a day) in `docs/PUBLICAR.en.md`.
+- **Send to TikTok from the app.** Connect the account in **Settings → Social networks** (Client key and Client
+  secret from a TikTok for Developers app) and, on each rendered clip, use **Post → Send to TikTok**: as a
+  **draft** (the video lands in the TikTok app's notifications and you finish on your phone; works without the
+  audit) or **posted directly**, with caption, visibility, interactions and the commercial content disclosure TikTok
+  requires. The processing status shows on the clip. Setup in `docs/PUBLICAR.en.md`.
 
 ### Fixed
 

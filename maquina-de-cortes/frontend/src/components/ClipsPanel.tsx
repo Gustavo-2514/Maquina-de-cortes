@@ -9,6 +9,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input, NativeSelect, Progress } from '@/components/ui/input'
 import { clipFileUrl, clipPreviewUrl, exportZipUrl, parseBreakdown, REFRAME_LABELS, useApplyTemplate, useClipActions, useClips } from '@/api/clips'
 import { PostPackBadge, PostPackPanel } from '@/components/PostPackPanel'
+import { NO_PUBLISH, publishPlatform, type PublishState } from '@/api/social'
 import { ReviewBadge, ReviewDetails, ReviewDialog } from '@/components/ReviewPanel'
 import { parseAiCost, parseOptions, useProject } from '@/api/projects'
 import { TemplatePicker } from '@/components/TemplatePicker'
@@ -141,8 +142,7 @@ function ClipRow({
   job,
   postJob,
   postError,
-  publishJob,
-  publishError,
+  publish,
   reviewJob,
   reviewError,
   onWatch,
@@ -154,8 +154,7 @@ function ClipRow({
   job: Job | undefined
   postJob: Job | undefined
   postError: string
-  publishJob: Job | undefined
-  publishError: string
+  publish: PublishState
   reviewJob: Job | undefined
   reviewError: string
   onWatch: (c: Clip) => void
@@ -241,7 +240,7 @@ function ClipRow({
               onClick={() => setPostOpen((o) => !o)}
               title="Legendas, hashtags e capa para postar"
             >
-              {postJob || publishJob ? <Loader2 className="animate-spin" /> : <Send />} Postar
+              {postJob || publish.jobs.youtube || publish.jobs.tiktok ? <Loader2 className="animate-spin" /> : <Send />} Postar
             </Button>
             <Button
               size="sm"
@@ -279,7 +278,7 @@ function ClipRow({
           {!discarded && <RenderStatus c={c} job={job} onWatch={onWatch} />}
           {!discarded && <ReviewDetails c={c} job={reviewJob} error={reviewError} />}
           {!discarded && postOpen && (
-            <PostPackPanel c={c} job={postJob} lastError={postError} publishJob={publishJob} publishError={publishError} />
+            <PostPackPanel c={c} job={postJob} lastError={postError} publish={publish} />
           )}
           {reviewOpen && <ReviewDialog projectId={c.project_id} clip={c} onClose={() => setReviewOpen(false)} />}
 
@@ -455,16 +454,15 @@ export function ClipsPanel({
   const navigate = useNavigate()
   const { data: jobs } = useJobs()
   const { postPackAll } = useClipActions(projectId)
-  const { renderJobs, postJobs, postErrors, publishJobs, publishErrors, reviewJobs, reviewErrors } = useMemo(() => {
+  const { renderJobs, postJobs, postErrors, publishStates, reviewJobs, reviewErrors } = useMemo(() => {
     const ids = new Set(clips?.map((c) => c.id))
     const renderJobs = new Map<number, Job>()
     const postJobs = new Map<number, Job>()
     const postErrors = new Map<number, string>()
     const reviewJobs = new Map<number, Job>()
     const reviewErrors = new Map<number, string>()
-    const publishJobs = new Map<number, Job>()
-    const publishErrors = new Map<number, string>()
-    const seenPublish = new Set<number>()
+    const publishStates = new Map<number, PublishState>()
+    const seenPublish = new Set<string>()
     // jobs vêm do mais novo para o mais antigo: o primeiro post_pack de cada corte é o último que rodou
     const seen = new Set<number>()
     const seenReview = new Set<number>()
@@ -481,10 +479,14 @@ export function ClipsPanel({
         continue
       }
       if (j.type === 'publish') {
-        if (active) publishJobs.set(j.ref_id, j)
-        if (!seenPublish.has(j.ref_id)) {
-          seenPublish.add(j.ref_id)
-          if (j.status === 'error') publishErrors.set(j.ref_id, j.error || 'Falha ao publicar')
+        const platform = publishPlatform(j)
+        const st = publishStates.get(j.ref_id) ?? { jobs: {}, errors: {} }
+        publishStates.set(j.ref_id, st)
+        if (active) st.jobs[platform] = j
+        const key = `${j.ref_id}:${platform}`
+        if (!seenPublish.has(key)) {
+          seenPublish.add(key)
+          if (j.status === 'error') st.errors[platform] = j.error || 'Falha ao publicar'
         }
         continue
       }
@@ -495,7 +497,7 @@ export function ClipsPanel({
         if (j.status === 'error') postErrors.set(j.ref_id, j.error || 'Falha ao gerar o pacote')
       }
     }
-    return { renderJobs, postJobs, postErrors, publishJobs, publishErrors, reviewJobs, reviewErrors }
+    return { renderJobs, postJobs, postErrors, publishStates, reviewJobs, reviewErrors }
   }, [jobs, clips])
   const renderedCount = clips?.filter((c) => c.status !== 'discarded' && c.output_path).length ?? 0
 
@@ -622,8 +624,7 @@ export function ClipsPanel({
                 job={renderJobs.get(c.id)}
                 postJob={postJobs.get(c.id)}
                 postError={postErrors.get(c.id) ?? ''}
-                publishJob={publishJobs.get(c.id)}
-                publishError={publishErrors.get(c.id) ?? ''}
+                publish={publishStates.get(c.id) ?? NO_PUBLISH}
                 reviewJob={reviewJobs.get(c.id)}
                 reviewError={reviewErrors.get(c.id) ?? ''}
                 onWatch={setWatching}

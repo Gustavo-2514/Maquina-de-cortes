@@ -6,18 +6,20 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input, Textarea } from '@/components/ui/input'
-import { useSocialAccounts, useSocialActions, type YouTubeAccount } from '@/api/social'
+import { useSocialAccounts, useSocialActions, type TikTokAccount, type YouTubeAccount } from '@/api/social'
 import { cn } from '@/lib/utils'
 
 const onError = (e: Error) => toast.error(e.message)
 
-/** Volta do Google (callback do OAuth): ?social=youtube&status=ok|error&channel=…&message=… */
+/** Volta do OAuth: ?social=youtube|tiktok&status=ok|error&channel=…&message=… */
 function useOAuthReturn() {
   const [params, setParams] = useSearchParams()
   useEffect(() => {
-    if (params.get('social') !== 'youtube') return
-    if (params.get('status') === 'ok') toast.success(`Canal conectado: ${params.get('channel') || 'YouTube'}`)
-    else toast.error(params.get('message') || 'Não foi possível conectar o YouTube')
+    const net = params.get('social')
+    if (net !== 'youtube' && net !== 'tiktok') return
+    const label = net === 'youtube' ? 'YouTube' : 'TikTok'
+    if (params.get('status') === 'ok') toast.success(`Conta conectada: ${params.get('channel') || label}`)
+    else toast.error(params.get('message') || `Não foi possível conectar o ${label}`)
     setParams({}, { replace: true })
   }, [params, setParams])
 }
@@ -190,6 +192,166 @@ function YouTubeSection({ yt }: { yt: YouTubeAccount }) {
   )
 }
 
+function CopyCode({ text }: { text: string }) {
+  return (
+    <span className="inline-flex max-w-full items-center gap-1.5">
+      <code className="truncate rounded bg-muted px-1.5 py-0.5 select-all">{text}</code>
+      <button
+        aria-label="Copiar"
+        className="shrink-0 hover:text-foreground"
+        onClick={() => navigator.clipboard.writeText(text).then(() => toast.success('Copiado'))}
+      >
+        <Copy className="size-3.5" />
+      </button>
+    </span>
+  )
+}
+
+function TikTokSteps({ redirectUri }: { redirectUri: string }) {
+  return (
+    <ol className="list-decimal space-y-1.5 pl-4 text-xs text-muted-foreground">
+      <li>
+        Entre no{' '}
+        <a className="underline hover:text-foreground" href="https://developers.tiktok.com/apps" target="_blank" rel="noreferrer">
+          TikTok for Developers
+        </a>{' '}
+        e crie um app (<b>Connect an app</b>). Plataforma: <b>Desktop</b>.
+      </li>
+      <li>
+        Adicione os produtos <b>Login Kit</b> e <b>Content Posting API</b> (ligue o <b>Direct Post</b> se quiser postar
+        direto) e os escopos <b>user.info.basic</b>, <b>video.upload</b> e <b>video.publish</b>.
+      </li>
+      <li>
+        No Login Kit, cadastre exatamente este endereço de retorno:
+        <div className="mt-1">
+          <CopyCode text={redirectUri} />
+        </div>
+      </li>
+      <li>
+        Em <b>Sandbox</b>, crie um sandbox e adicione sua conta do TikTok como <b>usuário de teste</b> (ou envie o app
+        para revisão).
+      </li>
+      <li>Copie o <b>Client key</b> e o <b>Client secret</b> do app (ou do sandbox) para os campos abaixo.</li>
+    </ol>
+  )
+}
+
+function TikTokCredentialsForm({ tt, onDone }: { tt: TikTokAccount; onDone?: () => void }) {
+  const { saveTikTok } = useSocialActions()
+  const [key, setKey] = useState(tt.client_key)
+  const [secret, setSecret] = useState(tt.client_secret)
+  const save = () =>
+    saveTikTok.mutate(
+      { client_key: key, client_secret: secret },
+      { onSuccess: () => (toast.success('Credenciais salvas'), onDone?.()), onError },
+    )
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="block space-y-1">
+          <span className="text-xs font-medium">Client key</span>
+          <Input value={key} onChange={(e) => setKey(e.target.value)} className="font-mono text-xs" />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-medium">Client secret</span>
+          <Input value={secret} onChange={(e) => setSecret(e.target.value)} className="font-mono text-xs" type="password" />
+        </label>
+      </div>
+      <div className="flex justify-end gap-2">
+        {onDone && (
+          <Button size="sm" variant="ghost" onClick={onDone}>
+            Cancelar
+          </Button>
+        )}
+        <Button size="sm" variant="outline" disabled={saveTikTok.isPending} onClick={save}>
+          {saveTikTok.isPending ? <Loader2 className="animate-spin" /> : <Save />} Salvar
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function TikTokSection({ tt }: { tt: TikTokAccount }) {
+  const { connectTikTok, disconnectTikTok } = useSocialActions()
+  const [editing, setEditing] = useState(false)
+  const [help, setHelp] = useState(!tt.configured)
+  const connect = () => connectTikTok.mutate(undefined, { onError })
+  const disconnect = () =>
+    window.confirm('Desconectar a conta do TikTok?') &&
+    disconnectTikTok.mutate(undefined, { onSuccess: () => toast.success('Conta desconectada'), onError })
+  const canDirect = tt.scopes.includes('video.publish')
+  const canDraft = tt.scopes.includes('video.upload')
+
+  return (
+    <section className="space-y-3">
+      <div className="flex items-center gap-2">
+        <h3 className="text-sm font-medium">TikTok</h3>
+        {tt.connected && !tt.expired && <Badge variant="success">Conectado</Badge>}
+        {tt.expired && <Badge variant="destructive">Conexão expirada</Badge>}
+      </div>
+
+      {tt.connected ? (
+        <div className="flex items-center gap-3 rounded-md border p-3">
+          {tt.avatar_url ? (
+            <img src={tt.avatar_url} alt="" className="size-9 rounded-full" referrerPolicy="no-referrer" />
+          ) : (
+            <div className="size-9 rounded-full bg-muted" />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-medium">
+              {tt.display_name || 'Conta do TikTok'}
+              {tt.username && <span className="ml-1.5 font-normal text-muted-foreground">@{tt.username}</span>}
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {canDraft && canDirect ? 'Rascunho e postagem direta' : canDirect ? 'Só postagem direta' : 'Só rascunho'}
+            </div>
+          </div>
+          {tt.expired && (
+            <Button size="sm" disabled={connectTikTok.isPending} onClick={connect}>
+              <Link2 /> Reconectar
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" disabled={disconnectTikTok.isPending} onClick={disconnect}>
+            <Unlink2 /> Desconectar
+          </Button>
+        </div>
+      ) : tt.configured && !editing ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={connectTikTok.isPending} onClick={connect}>
+            {connectTikTok.isPending ? <Loader2 className="animate-spin" /> : <Link2 />} Conectar conta
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+            Trocar credenciais
+          </Button>
+          <span className="font-mono text-[11px] text-muted-foreground">{tt.client_key.slice(0, 12)}…</span>
+        </div>
+      ) : (
+        <TikTokCredentialsForm tt={tt} onDone={tt.configured ? () => setEditing(false) : undefined} />
+      )}
+
+      <p className="flex gap-2 text-xs text-muted-foreground">
+        <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+        <span>
+          Sem a auditoria do TikTok, o <b>Rascunho</b> funciona normalmente (o vídeo chega nas notificações do app e você
+          finaliza pelo celular). <b>Postar direto</b> só funciona com a conta <b>privada</b> e o post fica visível só para você.
+        </span>
+      </p>
+
+      <button
+        onClick={() => setHelp((h) => !h)}
+        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+      >
+        Como criar o app no TikTok (uns 10 min) <ChevronDown className={cn('size-3.5 transition-transform', help && 'rotate-180')} />
+      </button>
+      {help && (
+        <div className="rounded-md bg-muted/40 p-3">
+          <TikTokSteps redirectUri={tt.redirect_uri} />
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function SocialAccountsCard() {
   useOAuthReturn()
   const { data } = useSocialAccounts()
@@ -204,7 +366,16 @@ export function SocialAccountsCard() {
           (data/social.json).
         </CardDescription>
       </CardHeader>
-      <CardContent>{data ? <YouTubeSection yt={data.youtube} /> : <p className="text-sm text-muted-foreground">Carregando…</p>}</CardContent>
+      <CardContent>
+        {data ? (
+          <div className="space-y-6 divide-y [&>*:not(:first-child)]:pt-6">
+            <YouTubeSection yt={data.youtube} />
+            <TikTokSection tt={data.tiktok} />
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">Carregando…</p>
+        )}
+      </CardContent>
     </Card>
   )
 }

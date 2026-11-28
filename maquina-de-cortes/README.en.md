@@ -323,7 +323,7 @@ The app shows the **estimated time** before starting. Click **Analisar** (Analyz
 
 **9. Export all (.zip).** **Exportar tudo (.zip)** downloads the MP4s + the covers + `textos.csv` (opens in Excel or Google Sheets) + `textos.txt` (for copy and paste).
 
-**10. Publish to YouTube (optional).** Connect your channel in **Configurações → Redes sociais** (Settings → Social networks) and, on each rendered clip, use **Postar → Publicar no YouTube**: the MP4 is uploaded with the pack's title, description and hashtags. Setup and limits (videos stay private until Google's audit; about 6 uploads a day) in [docs/PUBLICAR.en.md](docs/PUBLICAR.en.md). TikTok comes next.
+**10. Publish to YouTube and TikTok (optional).** Connect your accounts in **Configurações → Redes sociais** (Settings → Social networks) and, on each rendered clip, use **Postar** (Post): the MP4 goes straight to YouTube (with the pack's title, description and hashtags) and to TikTok (as a draft in the app or posted directly). Setup and each network's limits in [docs/PUBLICAR.en.md](docs/PUBLICAR.en.md).
 
 > The app **never posts by itself**: it only publishes when you click Publish.
 

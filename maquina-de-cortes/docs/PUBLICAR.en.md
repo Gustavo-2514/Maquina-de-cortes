@@ -9,7 +9,7 @@ the **Posting pack**. Everything stays on your computer: credentials and account
 | Network | Status |
 |---|---|
 | YouTube Shorts | ✅ Ready |
-| TikTok | 🗺️ Planned: see the [plan](#tiktok-plan) |
+| TikTok | ✅ Ready (draft and direct post): see [TikTok](#tiktok) |
 | Instagram Reels | Not planned yet |
 
 ## YouTube Shorts
@@ -64,39 +64,51 @@ Not made for kids. Clips up to 3 minutes in 9:16 become Shorts automatically.
 - `backend/app/api/social.py`: accounts, credentials, connect, callback, disconnect and `POST /api/clips/{id}/publish`.
 - `backend/app/worker/publish.py`: the `publish` job (light slot, no GPU). The result is stored in `Clip.publish_json`.
 
-<a id="tiktok-plan"></a>
-## Plan: TikTok (next phase)
+<a id="tiktok"></a>
+## TikTok
 
-The structure is already in place: a `publish` job with `platform`, per-platform `social.json` and per-platform
-`Clip.publish_json`.
+Two modes, chosen per upload:
 
-**API**: [Content Posting API](https://developers.tiktok.com/doc/content-posting-api-get-started) +
-[Login Kit](https://developers.tiktok.com/doc/login-kit-web) (OAuth 2.0 + PKCE).
+| Mode | How it works | Without TikTok's audit |
+|---|---|---|
+| **Draft** (recommended) | The video lands in the **TikTok app's notifications**; you add sound/caption and post from your phone. The pack caption is copied to the clipboard. | ✅ Works (max 5 pending drafts per 24 h) |
+| **Direct post** | Posts with the caption, visibility and interactions chosen in the app. | ⚠️ Only with a **private** account, visible to "Only me" |
 
-**User steps (TikTok for Developers)**
+### 1. Create the app on TikTok for Developers (once, ~10 min, free)
 
-1. Create an app (it needs an icon, a description, terms and a privacy policy; simple GitHub Pages pages work).
-2. Add **Login Kit** and **Content Posting API**, with the scopes `user.info.basic`, `video.upload` and
-   `video.publish`.
-3. Register the redirect URI. TikTok needs an exact match and has no Google-style loopback exception. First check
-   whether sandbox accepts `http://127.0.0.1:8000/...`. If it doesn't, use a fixed HTTPS page (GitHub Pages) that
-   only forwards the `code` to the local app.
-4. Add your own account as a sandbox **test user**.
+1. On [developers.tiktok.com](https://developers.tiktok.com/apps), **Connect an app** (platform: **Desktop**). It
+   asks for terms and privacy policy URLs; simple pages (e.g. GitHub Pages) are enough for personal use.
+2. **Products**: add **Login Kit** and **Content Posting API**. Turn on **Direct Post** if you want direct posting.
+3. **Scopes**: `user.info.basic`, `video.upload` and `video.publish`.
+4. **Login Kit → Redirect URI** (Desktop): register **exactly** the address shown in Settings → Social networks →
+   TikTok: `http://127.0.0.1:8000/api/social/tiktok/callback` (with your port if you changed `MDC_PORT`).
+5. To use the app before its review, open **Sandbox**, add your account as a **Target user** and use the sandbox
+   Client key/secret. Or submit the app for review.
+6. Copy the **Client key** and **Client secret**.
 
-**Implementation**
+### 2. Connect and send
 
-1. `services/tiktok.py`:
-   - OAuth (`/v2/auth/authorize/`, `/v2/oauth/token/`; the access token lasts 24 h, the refresh token 365 days).
-   - `creator_info/query` to get the allowed privacy levels and interaction options (TikTok requires showing them).
-   - `video/init` with `FILE_UPLOAD`, then `PUT` chunks of 5–64 MB to the `upload_url`.
-   - Poll `status/fetch`.
-2. Two modes:
-   - **Draft** (`inbox/video/init`, `video.upload`): the video lands in the TikTok app inbox and you finish it on
-     your phone. Works without the audit.
-   - **Direct post** (`video/init`, `video.publish`): `SELF_ONLY` until the audit.
-3. A TikTok card in Settings, like the YouTube one.
-4. A "Send to TikTok" button in the clip panel, with draft/post and the `creator_info` options.
-5. Mocked-API tests like `tests/test_youtube.py`.
+In **Settings → Social networks → TikTok**, paste the key and secret, then **Save** and **Connect account**. Keep
+every permission on. On a rendered clip, **Post → Send to TikTok**:
+- **Draft**: click **Send draft**, then open the TikTok app's notifications.
+- **Direct post**: the app queries the account and shows its name, allowed visibilities and interactions. As TikTok
+  requires, the visibility has no default, interactions start off, and you get the commercial content disclosure
+  and the music usage confirmation. The cover uses the pack's chosen frame.
 
-**Known limits**: without the audit, posts are private only and the app allows at most 5 users. There are about
-6 upload requests per minute per account, and TikTok may cap how many posts an account makes per day through the API.
+TikTok may take a few minutes to process the video. The status shows on the clip, and ↻ refreshes it.
+
+### TikTok limits
+
+- **Unaudited apps**: direct posting only works with a private account, and posts are "Only me". Drafts aren't
+  restricted. TikTok audits apps meant for the public, not personal tools, so **Draft** is the recommended path.
+- About 15 posts per day per account across all apps; 6 uploads per minute; 5 pending drafts per 24 h.
+- 23–60 fps, up to 10 min (accounts may have a lower limit; the app checks).
+
+### Internals
+
+- `backend/app/services/tiktok.py`: desktop OAuth (PKCE with a **hex** SHA-256 challenge, as TikTok requires),
+  token refresh (the refresh token rotates on every refresh and the new one is saved), `creator_info`,
+  `FILE_UPLOAD` (one chunk up to 64 MB, otherwise 10 MB chunks with the last one taking the remainder), 5xx retries,
+  and `status/fetch` polling.
+- The `publish` job with `platform: "tiktok"` waits up to 5 min for a final status. ↻ calls
+  `POST /api/clips/{id}/publish/tiktok/refresh`. The `upload_url` lasts 1 h, so an interrupted upload starts over.
