@@ -924,3 +924,8 @@ HANDLERS: dict[str, Callable[[JobContext], None]] = {
     "render": handle_render,
     "reframe": handle_reframe,
 }
+
+# publish.py importa JobContext daqui: registra no fim para evitar import circular
+from .publish import handle_publish  # noqa: E402
+
+HANDLERS["publish"] = handle_publish

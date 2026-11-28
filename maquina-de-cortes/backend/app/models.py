@@ -111,6 +111,8 @@ class Clip(SQLModel, table=True):
     post_json: str = "{}"
     # revisão visual pelo Claude: {"verdict": "ok"|"warn"|"bad", "summary", "issues": [...], "cost": {...}, "at"}
     review_json: str = "{}"
+    # publicação direta: {"youtube": {"video_id", "url", "privacy", "channel_title", "at", "rendered_at"}}
+    publish_json: str = "{}"
     output_path: str = ""
     error: str = ""
     rendered_at: datetime | None = None
@@ -142,4 +144,5 @@ class CaptionStyle(SQLModel, table=True):
 # "reframe" (cenas + rostos) roda na CPU: fica no slot leve, em paralelo com a transcrição na GPU
 # post_pack usa o Ollama (VRAM) → slot pesado, um por vez
 GPU_JOB_TYPES = {"transcribe", "analyze", "render", "post_pack"}
-CLIP_JOB_TYPES = {"render", "post_pack", "review"}  # review = Claude pela internet (slot leve)  # ref_id = id do corte
+# review = Claude pela internet e publish = envio para as redes: slot leve (rede, não GPU)
+CLIP_JOB_TYPES = {"render", "post_pack", "review", "publish"}  # ref_id = id do corte

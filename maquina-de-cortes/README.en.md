@@ -323,7 +323,9 @@ The app shows the **estimated time** before starting. Click **Analisar** (Analyz
 
 **9. Export all (.zip).** **Exportar tudo (.zip)** downloads the MP4s + the covers + `textos.csv` (opens in Excel or Google Sheets) + `textos.txt` (for copy and paste).
 
-> The app **doesn't post anything by itself** to any social network. You post when and where you want.
+**10. Publish to YouTube (optional).** Connect your channel in **Configurações → Redes sociais** (Settings → Social networks) and, on each rendered clip, use **Postar → Publicar no YouTube**: the MP4 is uploaded with the pack's title, description and hashtags. Setup and limits (videos stay private until Google's audit; about 6 uploads a day) in [docs/PUBLICAR.en.md](docs/PUBLICAR.en.md). TikTok comes next.
+
+> The app **never posts by itself**: it only publishes when you click Publish.
 
 ### Other ways to start
 

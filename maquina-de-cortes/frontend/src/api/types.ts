@@ -174,6 +174,7 @@ export interface Clip {
   title_overlay: string
   post_json: string
   review_json: string
+  publish_json: string
   output_path: string
   error: string
   rendered_at: string | null
@@ -182,6 +183,22 @@ export interface Clip {
 }
 
 export type Platform = 'tiktok' | 'reels' | 'shorts'
+
+export type Privacy = 'private' | 'unlisted' | 'public'
+
+/** Publicação direta (Clip.publish_json). */
+export interface PublishInfo {
+  youtube?: {
+    video_id: string
+    url: string
+    privacy: Privacy
+    requested_privacy: Privacy
+    channel_title: string
+    title: string
+    at: string
+    rendered_at: string | null
+  }
+}
 
 /** Pacote para postar (Clip.post_json). */
 export interface PostPack {

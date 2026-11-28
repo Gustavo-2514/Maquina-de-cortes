@@ -6,7 +6,8 @@ import errno
 import traceback
 
 # exceções que já nascem com mensagem amigável em PT-BR (têm `.detail`)
-_FRIENDLY_TYPES = ("FriendlyError", "ProbeError", "HighlightError", "FFmpegError", "ReframeError", "ProjectError")
+_FRIENDLY_TYPES = ("FriendlyError", "ProbeError", "HighlightError", "FFmpegError", "ReframeError", "ProjectError",
+                   "YouTubeError")
 
 _PATTERNS: list[tuple[tuple[str, ...], str]] = [
     (("cuda out of memory", "out of memory", "cublas_status_alloc_failed", "cudaerrormemoryallocation"),

@@ -11,6 +11,15 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Publish to YouTube from the app.** In **Settings → Social networks**, paste Google's OAuth client JSON and
+  connect your channel; on each rendered clip, **Post → Publish to YouTube** uploads the MP4 with the title,
+  description and hashtags from the pack's Shorts tab. The upload goes to the queue with progress, can be
+  canceled, and resumes where it stopped if the app closes mid-upload. The video link is saved on the clip. Setup
+  and YouTube limits (private until the audit, ~6 uploads a day) in `docs/PUBLICAR.en.md`, which also has the
+  TikTok plan.
+
 ### Fixed
 
 - **Try again** after an AI analysis error now resumes from the window that failed: answers for windows already

@@ -4,16 +4,19 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   ImageIcon,
   Loader2,
   RefreshCw,
   Save,
   Sparkles,
+  Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input, Progress, Textarea } from "@/components/ui/input";
+import { Input, NativeSelect, Progress, Textarea } from "@/components/ui/input";
 import {
   coverUrl,
   hasPostTexts,
@@ -25,7 +28,13 @@ import {
   useClipActions,
 } from "@/api/clips";
 import { useJobActions } from "@/api/jobs";
-import type { Clip, Job, Platform, PostPack } from "@/api/types";
+import {
+  parsePublish,
+  PRIVACY_LABELS,
+  usePublish,
+  useSocialAccounts,
+} from "@/api/social";
+import type { Clip, Job, Platform, PostPack, Privacy } from "@/api/types";
 import { formatTime } from "@/lib/clip";
 import { cn } from "@/lib/utils";
 
@@ -135,7 +144,33 @@ function Cover({
   );
 }
 
-export function PostPackPanel({
+function JobLine({ job, waiting }: { job: Job; waiting: string }) {
+  const { cancel } = useJobActions();
+  return (
+    <div className="flex items-center gap-3 text-xs">
+      <Loader2 className="size-4 shrink-0 animate-spin text-primary" />
+      <div className="min-w-0 flex-1">
+        <div className="text-muted-foreground">
+          {job.status === "queued" ? waiting : job.message}
+        </div>
+        {job.status === "running" && (
+          <Progress value={job.progress} className="mt-1" />
+        )}
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="h-7"
+        onClick={() => cancel.mutate(job.id)}
+      >
+        <Ban /> Cancelar
+      </Button>
+    </div>
+  );
+}
+
+/** Publicação direta no YouTube (MP4 final + textos da aba Shorts). */
+function PublishBar({
   c,
   job,
   lastError,
@@ -144,9 +179,150 @@ export function PostPackPanel({
   job: Job | undefined;
   lastError: string;
 }) {
+  const { data } = useSocialAccounts();
+  const publish = usePublish();
+  const [privacy, setPrivacy] = useState<Privacy>("private");
+  const yt = data?.youtube;
+  const info = parsePublish(c).youtube;
+  const rendered = c.status === "rendered" && !!c.output_path;
+  const stale = !!info && info.rendered_at !== c.rendered_at;
+  const send = (force = false) =>
+    publish.mutate(
+      { id: c.id, privacy, force },
+      { onError: (e) => toast.error(e.message) },
+    );
+
+  let body;
+  if (job) {
+    body = <JobLine job={job} waiting="Na fila para publicar…" />;
+  } else if (!yt?.connected || yt.expired) {
+    body = (
+      <p className="text-xs text-muted-foreground">
+        {yt?.expired
+          ? "A conexão com o YouTube expirou. "
+          : "Publique direto no seu canal: "}
+        <Link to="/configuracoes" className="underline hover:text-foreground">
+          {yt?.expired ? "reconecte" : "conecte o YouTube"} em Configurações
+        </Link>
+        .
+      </p>
+    );
+  } else if (!rendered) {
+    body = (
+      <p className="text-xs text-muted-foreground">
+        Renderize o corte para publicar no YouTube.
+      </p>
+    );
+  } else {
+    body = (
+      <div className="flex flex-wrap items-center gap-2">
+        {info && (
+          <div className="mr-auto flex min-w-0 items-center gap-1.5 text-xs">
+            <Check className="size-3.5 shrink-0 text-success" />
+            <span className="truncate">
+              No YouTube ({PRIVACY_LABELS[info.privacy] ?? info.privacy})
+            </span>
+            <a
+              href={info.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground"
+            >
+              Abrir <ExternalLink className="size-3" />
+            </a>
+          </div>
+        )}
+        {(!info || stale) && (
+          <>
+            {!info && (
+              <span className="mr-auto text-xs text-muted-foreground">
+                Publicar no canal{" "}
+                <b className="font-medium text-foreground">{yt.channel_title}</b>
+              </span>
+            )}
+            <NativeSelect
+              aria-label="Visibilidade"
+              value={privacy}
+              onChange={(e) => setPrivacy(e.target.value as Privacy)}
+              className="h-7 w-auto text-xs"
+            >
+              {(Object.keys(PRIVACY_LABELS) as Privacy[]).map((k) => (
+                <option key={k} value={k}>
+                  {PRIVACY_LABELS[k]}
+                </option>
+              ))}
+            </NativeSelect>
+            <Button
+              size="sm"
+              className="h-7"
+              disabled={publish.isPending}
+              onClick={() =>
+                (!stale ||
+                  window.confirm(
+                    "Este corte já está no YouTube. Enviar a versão nova como outro vídeo?",
+                  )) &&
+                send(stale)
+              }
+            >
+              {publish.isPending ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <Upload />
+              )}{" "}
+              {stale ? "Publicar versão nova" : "Publicar no YouTube"}
+            </Button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-3 space-y-1.5 border-t pt-3">
+      {body}
+      {!job && lastError && (
+        <div className="flex items-start gap-2 text-xs text-destructive">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> {lastError}
+        </div>
+      )}
+      {!job && info && stale && (
+        <p className="text-[11px] text-muted-foreground">
+          O MP4 mudou depois da publicação.
+        </p>
+      )}
+      {!job &&
+        info?.privacy === "private" &&
+        info.requested_privacy !== "private" && (
+          <p className="text-[11px] text-muted-foreground">
+            O YouTube deixa privado o que chega por apps sem auditoria: mude a
+            visibilidade no YouTube Studio.
+          </p>
+        )}
+      {!job && !info && rendered && yt?.connected && privacy !== "private" && (
+        <p className="text-[11px] text-muted-foreground">
+          Sem a auditoria do app no Google, o YouTube pode travar o vídeo como
+          privado mesmo assim.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function PostPackPanel({
+  c,
+  job,
+  lastError,
+  publishJob,
+  publishError = "",
+}: {
+  c: Clip;
+  job: Job | undefined;
+  lastError: string;
+  publishJob?: Job;
+  publishError?: string;
+}) {
   const post = useMemo(() => parsePost(c), [c]);
   const { postPack, savePost } = useClipActions(c.project_id);
-  const { cancel } = useJobActions();
   const [tab, setTab] = useState<Platform>("tiktok");
   const saved = useMemo(() => toDraft(post), [post]);
   const [draft, setDraft] = useState<Draft>(saved);
@@ -186,26 +362,8 @@ export function PostPackPanel({
   return (
     <div className="mt-2 rounded-lg border bg-muted/30 p-3">
       {job ? (
-        <div className="mb-3 flex items-center gap-3 text-xs">
-          <Loader2 className="size-4 shrink-0 animate-spin text-primary" />
-          <div className="min-w-0 flex-1">
-            <div className="text-muted-foreground">
-              {job.status === "queued"
-                ? "Na fila (espera a GPU ficar livre)…"
-                : job.message}
-            </div>
-            {job.status === "running" && (
-              <Progress value={job.progress} className="mt-1" />
-            )}
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7"
-            onClick={() => cancel.mutate(job.id)}
-          >
-            <Ban /> Cancelar
-          </Button>
+        <div className="mb-3">
+          <JobLine job={job} waiting="Na fila (espera a GPU ficar livre)…" />
         </div>
       ) : (
         lastError && (
@@ -394,6 +552,7 @@ export function PostPackPanel({
           </div>
         </div>
       )}
+      <PublishBar c={c} job={publishJob} lastError={publishError} />
     </div>
   );
 }

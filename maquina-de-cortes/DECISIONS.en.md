@@ -341,3 +341,24 @@ Record of choices where the specification was ambiguous or the environment requi
   tokens × configured price. If the provider doesn't send `usage`, tokens are estimated from the text (`approx: true`).
 - **Testing a key is free** outside Claude: OpenRouter → `GET /key` (shows the remaining limit); others → `GET /models`.
 - The visual review requires a model with vision (`vision`); images become `image_url` with a base64 data URL.
+
+## Direct publishing to YouTube (2026-11-28)
+
+- **No Google SDK**: OAuth and upload with `httpx` only (`services/youtube.py`). **Desktop app** OAuth client +
+  PKCE + loopback redirect: Google accepts any port on `127.0.0.1` for that client type, so there's nothing to
+  register. The redirect is always `http://127.0.0.1:<MDC_PORT>/api/social/youtube/callback` (dev mode too); the
+  callback returns to the app origin stored with the `state`, accepted only if it's localhost.
+- **Credentials outside `settings.json`**: `data/social.json` (mode 600, atomic write, re-read before writing since
+  both API and worker write). The refresh token never reaches the browser; the client secret comes back masked.
+  Changing the Client ID drops the connected account.
+- **Scopes**: `youtube.upload` + `youtube.readonly` (only to show the connected channel).
+- **`publish` job** (light slot; `CLIP_JOB_TYPES`): resumable upload in 8 MB chunks; the session URL is stored in
+  `Job.params_json` with the MP4 size and mtime, so a job resumed after a restart asks YouTube how much arrived and
+  continues (new session if the MP4 changed). 5xx and network drops: up to 5 retries with exponential backoff,
+  querying the status before resending. Result in `Clip.publish_json.youtube` with the uploaded MP4's `rendered_at`:
+  publishing the same MP4 again requires `force`, and the UI flags re-rendered clips.
+- **Metadata**: the pack's Shorts tab (falls back to the clip title; `<`/`>` stripped), description = same text as
+  the Copy button (includes `#Shorts`), tags = hashtags, detected language, category 22, not made for kids.
+- **Accepted limits**: unaudited projects get videos locked as private (the UI warns; `requested_privacy` is kept);
+  10,000 quota units/day ≈ 6 uploads. Custom thumbnails aren't uploaded (the API can't change a Short's thumbnail).
+- **TikTok**: planned in `docs/PUBLICAR.en.md`.

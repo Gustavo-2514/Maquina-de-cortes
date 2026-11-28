@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, CircleX, Cpu, RefreshCw } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { DownloadSettingsCard } from '@/components/DownloadSettingsCard'
 import { PreferencesCard } from '@/components/PreferencesCard'
+import { SocialAccountsCard } from '@/components/SocialAccountsCard'
 import { StorageCard } from '@/components/StorageCard'
 import { PageHeader, LoadError } from '@/components/Layout'
 import { Badge } from '@/components/ui/badge'
@@ -70,6 +71,7 @@ export default function SettingsPage() {
         </Card>
 
         <PreferencesCard />
+        <SocialAccountsCard />
         </div>
         <div className="space-y-6">
         {data && (

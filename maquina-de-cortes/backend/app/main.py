@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import clips, downloads, jobs, media, projects, system
+from .api import clips, downloads, jobs, media, projects, social, system
 from .config import get_settings
 from .db import init_db
 from .events import broker
@@ -31,6 +31,7 @@ app.include_router(jobs.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
 app.include_router(clips.router, prefix="/api")
 app.include_router(media.router, prefix="/api")
+app.include_router(social.router, prefix="/api")
 
 
 @app.get("/api/health")

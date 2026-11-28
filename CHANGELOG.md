@@ -9,6 +9,14 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Publicar no YouTube direto do app.** Em **Configurações → Redes sociais**, cole o JSON do cliente OAuth do
+  Google e conecte o canal; em cada corte renderizado, **Postar → Publicar no YouTube** envia o MP4 com o título,
+  a descrição e as hashtags da aba Shorts do pacote. O envio entra na fila com progresso, pode ser cancelado e
+  continua de onde parou se o app fechar no meio. O link do vídeo fica no corte. Passo a passo e limites do
+  YouTube (privado até a auditoria, uns 6 envios por dia) em `docs/PUBLICAR.md`, que também traz o plano do TikTok.
+
 ### Corrigido
 
 - **Tentar de novo** após erro na análise da IA agora retoma do trecho que falhou: as respostas dos trechos já

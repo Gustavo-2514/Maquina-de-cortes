@@ -141,6 +141,8 @@ function ClipRow({
   job,
   postJob,
   postError,
+  publishJob,
+  publishError,
   reviewJob,
   reviewError,
   onWatch,
@@ -152,6 +154,8 @@ function ClipRow({
   job: Job | undefined
   postJob: Job | undefined
   postError: string
+  publishJob: Job | undefined
+  publishError: string
   reviewJob: Job | undefined
   reviewError: string
   onWatch: (c: Clip) => void
@@ -237,7 +241,7 @@ function ClipRow({
               onClick={() => setPostOpen((o) => !o)}
               title="Legendas, hashtags e capa para postar"
             >
-              {postJob ? <Loader2 className="animate-spin" /> : <Send />} Postar
+              {postJob || publishJob ? <Loader2 className="animate-spin" /> : <Send />} Postar
             </Button>
             <Button
               size="sm"
@@ -274,7 +278,9 @@ function ClipRow({
 
           {!discarded && <RenderStatus c={c} job={job} onWatch={onWatch} />}
           {!discarded && <ReviewDetails c={c} job={reviewJob} error={reviewError} />}
-          {!discarded && postOpen && <PostPackPanel c={c} job={postJob} lastError={postError} />}
+          {!discarded && postOpen && (
+            <PostPackPanel c={c} job={postJob} lastError={postError} publishJob={publishJob} publishError={publishError} />
+          )}
           {reviewOpen && <ReviewDialog projectId={c.project_id} clip={c} onClose={() => setReviewOpen(false)} />}
 
           {open && (
@@ -449,13 +455,16 @@ export function ClipsPanel({
   const navigate = useNavigate()
   const { data: jobs } = useJobs()
   const { postPackAll } = useClipActions(projectId)
-  const { renderJobs, postJobs, postErrors, reviewJobs, reviewErrors } = useMemo(() => {
+  const { renderJobs, postJobs, postErrors, publishJobs, publishErrors, reviewJobs, reviewErrors } = useMemo(() => {
     const ids = new Set(clips?.map((c) => c.id))
     const renderJobs = new Map<number, Job>()
     const postJobs = new Map<number, Job>()
     const postErrors = new Map<number, string>()
     const reviewJobs = new Map<number, Job>()
     const reviewErrors = new Map<number, string>()
+    const publishJobs = new Map<number, Job>()
+    const publishErrors = new Map<number, string>()
+    const seenPublish = new Set<number>()
     // jobs vêm do mais novo para o mais antigo: o primeiro post_pack de cada corte é o último que rodou
     const seen = new Set<number>()
     const seenReview = new Set<number>()
@@ -471,6 +480,14 @@ export function ClipsPanel({
         }
         continue
       }
+      if (j.type === 'publish') {
+        if (active) publishJobs.set(j.ref_id, j)
+        if (!seenPublish.has(j.ref_id)) {
+          seenPublish.add(j.ref_id)
+          if (j.status === 'error') publishErrors.set(j.ref_id, j.error || 'Falha ao publicar')
+        }
+        continue
+      }
       if (j.type !== 'post_pack') continue
       if (active) postJobs.set(j.ref_id, j)
       if (!seen.has(j.ref_id)) {
@@ -478,7 +495,7 @@ export function ClipsPanel({
         if (j.status === 'error') postErrors.set(j.ref_id, j.error || 'Falha ao gerar o pacote')
       }
     }
-    return { renderJobs, postJobs, postErrors, reviewJobs, reviewErrors }
+    return { renderJobs, postJobs, postErrors, publishJobs, publishErrors, reviewJobs, reviewErrors }
   }, [jobs, clips])
   const renderedCount = clips?.filter((c) => c.status !== 'discarded' && c.output_path).length ?? 0
 
@@ -605,6 +622,8 @@ export function ClipsPanel({
                 job={renderJobs.get(c.id)}
                 postJob={postJobs.get(c.id)}
                 postError={postErrors.get(c.id) ?? ''}
+                publishJob={publishJobs.get(c.id)}
+                publishError={publishErrors.get(c.id) ?? ''}
                 reviewJob={reviewJobs.get(c.id)}
                 reviewError={reviewErrors.get(c.id) ?? ''}
                 onWatch={setWatching}

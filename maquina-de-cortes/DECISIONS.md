@@ -338,3 +338,27 @@ Registro de escolhas onde a especificação era ambígua ou o ambiente exigiu ad
   `usage` × preço configurado. Se o provedor não mandar `usage`, os tokens são estimados pelo texto (`approx: true`).
 - **Testar chave é grátis** fora do Claude: OpenRouter → `GET /key` (mostra o saldo do limite); demais → `GET /models`.
 - A revisão visual exige modelo com visão (`vision`); imagens viram `image_url` com data URL base64.
+
+## Publicação direta no YouTube (2026-11-28)
+
+- **Sem SDK do Google**: OAuth e upload só com `httpx` (`services/youtube.py`), como os outros provedores. Cliente
+  OAuth do tipo **App para computador** + PKCE + redirecionamento para o loopback: o Google aceita qualquer porta em
+  `127.0.0.1` nesse tipo, então não há endereço para cadastrar. O retorno vai sempre para
+  `http://127.0.0.1:<MDC_PORT>/api/social/youtube/callback` (também no modo dev; o callback devolve para a origem do
+  app guardada no `state`, aceita só se for localhost).
+- **Credenciais fora do `settings.json`**: `data/social.json` (permissão 600, escrita atômica, relê antes de gravar
+  porque API e worker gravam). O refresh token nunca vai para o navegador; o client secret volta mascarado.
+  Trocar o Client ID apaga a conta conectada (o token é do outro app).
+- **Escopos**: `youtube.upload` + `youtube.readonly` (só para mostrar o canal conectado).
+- **Job `publish`** (slot leve; `CLIP_JOB_TYPES`): upload resumável em blocos de 8 MB; a URL da sessão vai para
+  `Job.params_json` junto com tamanho e mtime do MP4, então um job retomado após reinício pergunta ao YouTube quanto
+  já chegou e continua (se o MP4 mudou, abre sessão nova). Erros 5xx e queda de rede: até 5 repetições com espera
+  exponencial, consultando o status antes de reenviar. Resultado em `Clip.publish_json.youtube` com o `rendered_at`
+  do MP4 enviado: publicar o mesmo MP4 de novo exige `force`, e a UI avisa quando o corte foi re-renderizado.
+- **Metadados**: aba Shorts do pacote (título → título do corte se vazio; `<`/`>` removidos), descrição = mesmo
+  texto do botão Copiar (inclui `#Shorts`), tags = hashtags, idioma detectado, categoria 22, `selfDeclaredMadeForKids:
+  false`. URL `youtube.com/shorts/<id>` até 180 s.
+- **Limites aceitos**: projeto sem auditoria → o YouTube trava os vídeos como privados (a UI avisa e o
+  `requested_privacy` fica salvo); cota de 10.000 unidades/dia ≈ 6 envios. Capa personalizada não é enviada (a API
+  não troca capa de Shorts).
+- **TikTok**: planejado em `docs/PUBLICAR.md` (Content Posting API; modo rascunho no inbox funciona sem auditoria).
