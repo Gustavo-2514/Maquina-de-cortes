@@ -102,6 +102,18 @@ def test_build_command():
     assert "libx264" in args and "-crf" in args
 
 
+def test_render_decodes_on_gpu_with_fallbacks():
+    spec = renderer.RenderSpec(source=Path("/v/a.mp4"), start_s=1, end_s=2, src_w=1920, src_h=1080, src_fps=60,
+                               encoder="nvenc", hwdecode=True)
+    args = renderer.build_command(spec, Path("out.mp4"))
+    assert args[:4] == ["-hwaccel", "cuda", "-ss", "1.000"]  # antes do -ss/-i: vale para a entrada
+    assert args[args.index("-preset") + 1] == renderer.NVENC_PRESET
+    spec.hwdecode = False
+    assert "-hwaccel" not in renderer.build_command(spec, Path("out.mp4"))
+    assert renderer.render_attempts("nvenc") == [("nvenc", True), ("nvenc", False), ("x264", False)]
+    assert renderer.render_attempts("x264") == [("x264", False)]
+
+
 def test_output_name():
     assert renderer.output_name(87.4, "Não escute seus pais!") == "87_nao-escute-seus-pais.mp4"
     assert renderer.output_name(5, "???") == "05_corte.mp4"
@@ -297,3 +309,54 @@ def test_editor_changes_reach_final_mp4(tmp_path):
     assert abs(info.duration_s - 6.2) < 0.15  # 0.8 → 7.0
     cl2 = TestClient(app)
     cl2.delete(f"/api/projects/{pid}")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg ausente")
+def test_render_job_falls_back_from_gpu_decode_to_x264(tmp_path, monkeypatch):
+    """NVENC "disponível", mas a decodificação na GPU e depois o NVENC falham: termina no libx264."""
+    from app.services import hardware
+    from app.services.ffmpeg import FFmpegError
+
+    src = tmp_path / "fonte.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                    "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", str(src)], check=True)
+    with Session(engine) as s:
+        p = Project(name="Render fallback", source_path=str(src), origin="local_path", duration_s=3, width=640,
+                    height=360, fps=30, status="ready", stage="done")
+        s.add(p)
+        s.commit()
+        s.refresh(p)
+        pdir = get_settings().project_dir(p.id)  # type: ignore[arg-type]
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "transcript.json").write_text(json.dumps({"segments": []}))
+        clip = Clip(project_id=p.id, title="Fallback", start_s=0.5, end_s=2.5, score=50, reframe_mode="center")
+        s.add(clip)
+        s.commit()
+        s.refresh(clip)
+        job = Job(type="render", ref_id=clip.id, status="running", uses_gpu=True)  # type: ignore[arg-type]
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        ctx = tasks.JobContext(job)
+        cid, jid = clip.id, job.id
+
+    monkeypatch.setattr(hardware, "nvenc_works", lambda: True)
+    real = tasks.run_ffmpeg
+    tried: list[tuple[bool, bool]] = []
+
+    def fake(args, *a, **kw):
+        if "h264_nvenc" in args or "libx264" in args:  # só o render (a miniatura passa direto)
+            tried.append(("-hwaccel" in args, "h264_nvenc" in args))
+            if "h264_nvenc" in args:
+                raise FFmpegError("Falha ao renderizar o corte", "simulado")
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(tasks, "run_ffmpeg", fake)
+    runner._execute(ctx)
+    with Session(engine) as s:
+        job = s.get(Job, jid)
+        assert job and job.status == "done", job.error_detail if job else ""
+        clip = s.get(Clip, cid)
+        assert clip and clip.status == "rendered" and Path(clip.output_path).exists()
+    assert tried == [(True, True), (False, True), (False, False)]

@@ -1026,8 +1026,8 @@ def frame_crop(frame: np.ndarray, tr: Track, i: int, compose: bool) -> np.ndarra
 
 def render_piped(source: Path, start: float, end: float, tr: Track, encode_args_after_input: list[str],
                  output: Path, cwd: Path, on_progress: Callable[[float], None], is_canceled: Callable[[], bool],
-                 register_process: Callable | None = None) -> None:
-    """Decodifica a fonte (ffmpeg) → recorta em Python → codifica (ffmpeg, com áudio da fonte).
+                 register_process: Callable | None = None, hwdecode: bool = False) -> None:
+    """Decodifica a fonte (ffmpeg, na GPU com `hwdecode`) → recorta em Python → codifica (ffmpeg, com áudio da fonte).
 
     Sem split, envia o crop no tamanho nativo e o ffmpeg amplia (menos dados no pipe);
     com split, compõe 1080×1920 aqui.
@@ -1036,7 +1036,8 @@ def render_piped(source: Path, start: float, end: float, tr: Track, encode_args_
     compose = any(tr.layout)
     in_w, in_h = (OUT_W, OUT_H) if compose else (tr.crop_w, tr.src_h)
     dec = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(source), "-an",
+        ["ffmpeg", "-v", "error", "-nostdin", *(["-hwaccel", "cuda"] if hwdecode else []),
+         "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(source), "-an",
          "-vf", f"fps={tr.fps},scale={tr.src_w}:{tr.src_h}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     enc = subprocess.Popen(

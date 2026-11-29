@@ -52,7 +52,7 @@ Claude/OpenRouter, 3–4 chamadas simultâneas. No Ollama continua sequencial (V
 `events.py`: 4 consultas a cada 0,5 s + 2–3 por job atualizado (`job_target`, N+1). Checar
 `PRAGMA data_version` antes de consultar e guardar em cache o nome do alvo de cada job.
 
-### ⬜ 4b. Render decodificando na GPU (achado no benchmark do item 4)
+### ✅ 4b. Render decodificando na GPU (achado no benchmark do item 4)
 Com 2 renders simultâneos o ganho foi só ~13%: cada render passou de ~21 s para ~36 s. O modo gameplay é
 todo filtro do ffmpeg, e a fonte AV1 é decodificada na CPU — os dois renders disputam os mesmos núcleos.
 Usar `-hwaccel cuda` na entrada do render (como no proxy) deve destravar o paralelismo. O piped
@@ -172,4 +172,48 @@ que falta, volta para a CPU, YuNet onnxruntime = OpenCV). 156 pytest passando.
 
 Ficou um pouco abaixo dos 40–60% estimados: depois das mudanças, o limite é a própria detecção (memória). Com a
 metade da CPU livre, a transcrição e os renders que rodam ao mesmo tempo também ganham.
+
+### 2026-11-29 — item 4b (render decodificando na GPU)
+
+**O que a medição mostrou** (corte de 61 s do projeto 14, gameplay, fonte AV1 1080p60): com NVDEC a CPU do render
+caiu pela metade, mas o tempo quase não mudou. A vazão somada dos 2 renders ficava presa em ~220–250 quadros/s: o
+NVENC no preset `p5` codifica ~223 quadros/s em 1080×1920 (a RTX 3050 tem um encoder só). O NVDEC decodifica AV1 a
+~1300 quadros/s, então não era ele.
+
+**O que mudou** (`services/renderer.py`, `services/reframer.py`, `worker/tasks.py`; detalhes em `DECISIONS.md`):
+- `-hwaccel cuda` na entrada do render por filtros e do render com crop variável, com tentativas GPU inteira → só
+  NVENC → libx264. Fora da chave de cache (os MP4s já renderizados continuam valendo).
+- Preset do NVENC `p5` → `p4`: VMAF 82,89 → 82,87 (normal) e 84,10 → 84,09 (high), mesmo tamanho de arquivo.
+- Testado e descartado: crop + escala na GPU (o `crop` do ffmpeg 8.1 em quadros CUDA sai errado).
+
+**Testes:** comando com `-hwaccel` e ordem das tentativas; job de render caindo de GPU → NVENC → x264. 158 pytest.
+
+**Medições** (mesmo corte):
+
+| Render | Antes | Depois |
+|---|---|---|
+| Gameplay, 1 corte | 18,7 s · 120 s de CPU | **15,0 s · 52 s de CPU** |
+| Gameplay, 2 ao mesmo tempo | 36,4 s · 309 s de CPU | **29,4 s · 171 s de CPU** |
+| Seguindo o rosto (piped, 42 s) | 25,5 s · 135 s de CPU | **18,9 s · 93 s de CPU** |
+
+O que limita agora são os filtros na CPU (escala lanczos e legenda ASS), presos na banda de memória: dois grafos
+em paralelo levam o dobro do tempo de um.
+
+### Validação de ponta a ponta dos itens 3 e 4b
+
+Mesmo vídeo e opções do projeto 14, instância isolada na porta 8001 (sem tocar em `data/`):
+
+| Etapa | 28/11 (itens 1, 2 e 4) | 29/11 (+ itens 3 e 4b) |
+|---|---|---|
+| Preparar (até a transcrição começar) | 2 s | 2 s |
+| Proxy + miniaturas | 1m15s | 1m07s |
+| Transcrição | 3m01s | 3m02s |
+| Reenquadramento | 3m29s | **2m07s** (termina 1m44s antes da análise) |
+| Análise (Ollama) | 1m49s | 1m56s |
+| 10 renders | 3m03s | **2m24s** |
+| **Total** | **7m56s** | **7m26s** |
+
+Desde a primeira medição (~12 min), o total caiu 38%. O reenquadramento saiu do caminho crítico, que agora é
+transcrição → análise → renders. Daqui para frente, o que mais rende é a análise (item 5, só com IA paga) e os
+renders (filtros na CPU).
 

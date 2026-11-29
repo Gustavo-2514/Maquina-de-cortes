@@ -32,6 +32,9 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
   do vídeo de edição (decodificado na placa de vídeo), a detecção de rostos roda num motor mais leve com o mesmo
   modelo e a leitura dos lábios acontece em paralelo. Num vídeo de 21 min, a etapa caiu de 3m11s para 1m57s; o
   resultado é praticamente o mesmo (mesmo número de trocas de câmera, 0,2% de diferença nos rostos).
+- **Renders ~20% mais rápidos.** O vídeo original é decodificado na placa de vídeo e o encoder da placa usa um
+  ajuste mais rápido, com a mesma qualidade medida. Com 2 renders ao mesmo tempo, a CPU usada caiu quase pela
+  metade; os 10 cortes do vídeo de teste saíram em 2m24s, contra 3m03s.
 
 ### Corrigido
 

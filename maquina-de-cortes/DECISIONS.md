@@ -411,3 +411,16 @@ Registro de escolhas onde a especificação era ambígua ou o ambiente exigiu ad
 - **Resultado** (vídeo de 21 min, proxy 30 fps): 191 s → 117 s (−39%), CPU 1244 s → 561 s (−55%); 226 trocas de cena
   nos dois (6 deslocadas em um ou dois quadros), rostos 9163 → 9144.
 
+## Render decodificando na GPU (auditoria item 4b, 2026-11-29)
+
+- **NVDEC na entrada** (`-hwaccel cuda`, quadros devolvidos à memória): vale para o render por filtros
+  (`build_command`) e para o decodificador do render com crop variável (`render_piped`). Só quando o encoder é NVENC;
+  se falhar, repete só com NVENC e depois com libx264 (`renderer.render_attempts`, mesma ordem do proxy). O
+  `hwdecode` fica fora da chave de cache: o MP4 é praticamente o mesmo, não há por que renderizar de novo.
+- **Preset do NVENC `p5` → `p4`**: medido que o `p5` travava o render em ~220 quadros/s (1080×1920), e o gargalo dos
+  2 renders em paralelo era o encoder único da RTX 3050. VMAF contra uma referência quase sem perdas (12 s de
+  gameplay): normal 82,89 → 82,87, high 84,10 → 84,09, mesmo tamanho de arquivo. O `p3` já perdia ~0,5 ponto.
+- **O que ficou de fora**: recortar e escalar na GPU (`crop` + `scale_cuda`). No ffmpeg 8.1 o `crop` em quadros CUDA
+  ignora o deslocamento e deixa lixo na borda (testado). Depois do NVDEC, o limite é a banda de memória nos filtros
+  da CPU (escala lanczos e legenda ASS): dois grafos de filtro em paralelo levam o dobro do tempo de um.
+

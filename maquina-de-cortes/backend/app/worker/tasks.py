@@ -719,7 +719,7 @@ def _render(ctx: JobContext) -> None:
 
         # cache: mesmo conteúdo (spec + legenda + fonte) → não renderiza de novo
         key = hashlib.sha256(json.dumps({
-            "spec": {k: str(v) for k, v in spec.__dict__.items() if k != "encoder"},
+            "spec": {k: str(v) for k, v in spec.__dict__.items() if k not in ("encoder", "hwdecode")},
             "ass": ass, "src": _source_signature(src), "v": renderer.RENDER_VERSION, "mode": mode,
             "track": hashlib.sha256(json.dumps(track.to_json()).encode()).hexdigest() if track else None,
         }, sort_keys=True).encode()).hexdigest()
@@ -735,8 +735,8 @@ def _render(ctx: JobContext) -> None:
         else:
             tmp = cdir / "render.tmp.mp4"
 
-            def run(enc: str) -> None:
-                spec.encoder = enc
+            def run(enc: str, hw: bool) -> None:
+                spec.encoder, spec.hwdecode = enc, hw
                 label = {"auto": "seguindo o rosto", "speaker": "quem fala no centro", "split": "tela dividida",
                          "gameplay": "webcam + jogo", "manual": "enquadramento manual"}.get(mode, "")
                 ctx.report(0, f"Renderizando ({'NVENC' if enc == 'nvenc' else 'x264'}{', ' + label if label else ''})…", force=True)
@@ -744,7 +744,7 @@ def _render(ctx: JobContext) -> None:
                     try:
                         reframer.render_piped(src, clip.start_s, clip.end_s, track, renderer.piped_encode_args(spec), tmp,
                                               cdir, lambda pct: ctx.report(min(98.0, pct), f"Renderizando… {pct:.0f}%"),
-                                              ctx.is_canceled, ctx.register_process)
+                                              ctx.is_canceled, ctx.register_process, hwdecode=hw)
                     except reframer.ReframeCanceled:
                         raise JobCanceled() from None
                     return
@@ -753,13 +753,16 @@ def _render(ctx: JobContext) -> None:
                            register_process=ctx.register_process, is_canceled=ctx.is_canceled, cwd=cdir,
                            error_message="Falha ao renderizar o corte")
 
-            try:
-                run(encoder)
-            except Exception:
-                if encoder != "nvenc" or ctx.is_canceled():
-                    raise
-                log.warning("render com NVENC falhou; tentando libx264")
-                run("x264")
+            attempts = renderer.render_attempts(encoder)
+            for i, (enc, hw) in enumerate(attempts):
+                try:
+                    run(enc, hw)
+                    break
+                except Exception:
+                    if i + 1 == len(attempts) or ctx.is_canceled():
+                        raise
+                    log.warning("render (encoder %s, decodificação na GPU: %s) falhou; tentando %s", enc, hw,
+                                attempts[i + 1])
             with _output_lock:
                 out = _output_path(out_dir, clip)
                 shutil.move(str(tmp), out)

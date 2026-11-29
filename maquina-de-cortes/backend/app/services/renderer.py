@@ -30,6 +30,7 @@ class RenderSpec:
     has_audio: bool = True
     quality: str = "normal"  # high | normal | small
     gameplay: dict | None = None  # caixas normalizadas {"cam", "game", "top_ratio"} (modo gameplay)
+    hwdecode: bool = False  # decodifica a fonte na GPU (NVDEC); filtros e legenda continuam na CPU
 
     @property
     def duration(self) -> float:
@@ -104,12 +105,15 @@ QUALITY = {  # (cq do NVENC, crf do x264, teto de bitrate)
 }
 
 
+NVENC_PRESET = "p4"  # p5 travava o render em ~220 quadros/s (1080×1920) com a mesma qualidade (VMAF −0,02)
+
+
 def encoder_args(encoder: str, fps: float, quality: str = "normal") -> list[str]:
     g = str(max(1, round(fps * 2)))
     cq, crf, maxrate = QUALITY.get(quality, QUALITY["normal"])
     bufsize = f"{int(maxrate[:-1]) * 2}M"
     if encoder == "nvenc":
-        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", str(cq), "-b:v", "0",
+        return ["-c:v", "h264_nvenc", "-preset", NVENC_PRESET, "-rc", "vbr", "-cq", str(cq), "-b:v", "0",
                 "-maxrate", maxrate, "-bufsize", bufsize, "-profile:v", "high", "-g", g]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-maxrate", maxrate, "-bufsize", bufsize,
             "-profile:v", "high", "-g", g]
@@ -132,11 +136,24 @@ def piped_encode_args(spec: RenderSpec) -> list[str]:
     return [*args, "-movflags", "+faststart", "-t", f"{spec.duration:.3f}"]
 
 
+def hwdecode_args(on: bool) -> list[str]:
+    """Decodificação na GPU com os quadros devolvidos à memória (os filtros seguem na CPU). Com a fonte AV1/HEVC
+    decodificada na CPU, dois renders ao mesmo tempo disputavam os mesmos núcleos."""
+    return ["-hwaccel", "cuda"] if on else []
+
+
+def render_attempts(encoder: str) -> list[tuple[str, bool]]:
+    """Ordem de tentativas (encoder, hwdecode): GPU inteira → só NVENC → libx264."""
+    if encoder == "nvenc":
+        return [("nvenc", True), ("nvenc", False), ("x264", False)]
+    return [("x264", False)]
+
+
 def build_command(spec: RenderSpec, output: Path) -> list[str]:
     """Argumentos do ffmpeg (sem o binário). `-ss` antes do `-i` + re-encode = corte preciso e rápido,
     e os timestamps da saída começam em 0 — exatamente os tempos relativos do .ass."""
     fc = video_filter(spec)
-    args = ["-ss", f"{spec.start_s:.3f}", "-t", f"{spec.duration:.3f}", "-i", str(spec.source)]
+    args = [*hwdecode_args(spec.hwdecode), "-ss", f"{spec.start_s:.3f}", "-t", f"{spec.duration:.3f}", "-i", str(spec.source)]
     maps = ["-map", "[v]"]
     if spec.has_audio:
         afilter = f"{LOUDNORM},aresample=48000" if spec.normalize_audio else "aresample=48000"

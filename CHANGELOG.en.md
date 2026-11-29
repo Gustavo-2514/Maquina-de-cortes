@@ -34,6 +34,9 @@ and the project uses [semantic versioning](https://semver.org/).
   video (decoded on the GPU), face detection runs on a lighter engine with the same model, and lip reading happens
   in parallel. On a 21-min video the step went from 3m11s to 1m57s, with practically the same result (same number
   of camera changes, 0.2% difference in faces).
+- **Renders ~20% faster.** The source video is decoded on the GPU and the GPU encoder uses a faster preset with
+  the same measured quality. With 2 renders at once, CPU use dropped by almost half; the test video's 10 clips
+  finished in 2m24s, down from 3m03s.
 
 ### Fixed
 
