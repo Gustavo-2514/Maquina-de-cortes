@@ -1,6 +1,7 @@
 """Reenquadramento 9:16 (seção 8.5).
 
-1. Pré-análise por projeto (uma vez): cenas (PySceneDetect) → scenes.json; rostos a 5 fps (YuNet) → faces.json.
+1. Pré-análise por projeto (uma vez, numa leitura só do proxy): cenas (PySceneDetect) → scenes.json;
+   rostos a 5 fps (YuNet no onnxruntime + lábios no MediaPipe) → faces.json.
 2. Por corte: trilha de crop por frame — alvo = rosto dominante da cena, zona morta + suavização exponencial,
    salto seco na troca de cena. Modos: auto, split (2 rostos em cima/embaixo), manual (keyframes).
 3. Render: ffmpeg decodifica a fonte → Python recorta cada frame → ffmpeg codifica (com legenda e áudio).
@@ -24,6 +25,7 @@ log = logging.getLogger(__name__)
 
 MODELS_DIR = Path(__file__).resolve().parents[2] / "assets" / "models"
 YUNET_MODEL = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
+YUNET_DYN_MODEL = MODELS_DIR / "face_detection_yunet_2023mar_dyn.onnx"  # mesma rede, entrada de tamanho livre (onnxruntime)
 FACE_FPS = 5
 DETECT_W, DETECT_H = 960, 540
 FACE_MIN_SCORE = 0.6
@@ -54,35 +56,111 @@ class ReframeError(Exception):
         self.detail = detail
 
 
+class DecodeError(ReframeError):
+    """O ffmpeg não conseguiu ler o vídeo (com `hwdecode`, vale tentar de novo na CPU)."""
+
+
 # ---------------------------------------------------------------------------
 # 1. Pré-análise
 # ---------------------------------------------------------------------------
-def detect_scenes(video: Path, on_progress: Callable[[float], None], is_canceled: Callable[[], bool],
-                  threshold: float = 27.0) -> list[float]:
-    """Tempos (s) das trocas de cena. Processa em blocos de 60 s para reportar progresso e permitir cancelar."""
-    from scenedetect import ContentDetector, SceneManager, open_video
+SCENE_THRESHOLD = 27.0
+SCENE_SCALE_FLAGS = "fast_bilinear"
 
-    v = open_video(str(video))
-    total = v.duration.get_seconds() if v.duration else 0
-    sm = SceneManager()
-    sm.auto_downscale = True
-    sm.add_detector(ContentDetector(threshold=threshold, min_scene_len=8))
-    pos = 0.0
-    while True:
-        if is_canceled():
-            raise ReframeCanceled()
-        pos += 60
-        n = sm.detect_scenes(v, end_time=pos)
-        on_progress(min(100.0, 100 * pos / total) if total else 50)
-        if n == 0 or (total and pos >= total):
-            break
-    scenes = sm.get_scene_list(start_in_scene=True)
-    return [round(s[0].get_seconds(), 3) for s in scenes[1:]]
+
+class SceneCuts:
+    """Trocas de cena com o ContentDetector do PySceneDetect, alimentado quadro a quadro (taxa cheia).
+    Mesma resolução reduzida que o SceneManager usa (auto_downscale, ~256 px): o ffmpeg já entrega os quadros
+    nesse tamanho (`size`) — converter 30 quadros/s em tamanho cheio para BGR ocupava uma thread inteira."""
+
+    def __init__(self, fps: float, w: int, h: int, threshold: float = SCENE_THRESHOLD) -> None:
+        from scenedetect import ContentDetector
+        from scenedetect.scene_manager import compute_downscale_factor
+
+        f = compute_downscale_factor(max(w, h))
+        self.size = (max(1, round(w / f)), max(1, round(h / f))) if f > 1 else (w, h)
+        self.det = ContentDetector(threshold=threshold, min_scene_len=8)
+        self.fps = fps
+        self.n = 0
+        self.cuts: list = []
+
+    def add(self, frame: np.ndarray) -> None:
+        import cv2
+        from scenedetect import FrameTimecode
+
+        im = frame if frame.shape[1::-1] == self.size else cv2.resize(frame, self.size, interpolation=cv2.INTER_LINEAR)
+        self.cuts += self.det.process_frame(FrameTimecode(self.n, self.fps), im)
+        self.n += 1
+
+    def result(self) -> list[float]:
+        from scenedetect import FrameTimecode
+
+        if self.n:
+            self.cuts += self.det.post_process(FrameTimecode(self.n - 1, self.fps))
+        return [round(c.frame_num / self.fps, 3) for c in sorted(set(self.cuts), key=lambda c: c.frame_num)
+                if c.frame_num > 0]
+
+
+class YuNetOrt:
+    """YuNet no onnxruntime: mesma rede e mesmo pós-processamento do cv2.FaceDetectorYN (resultado idêntico),
+    ~2× mais rápido na CPU. Usa uma cópia do modelo com entrada de tamanho livre (o original é fixo em 640×640)."""
+
+    STRIDES = (8, 16, 32)
+
+    def __init__(self, model: Path, w: int, h: int, score: float, nms: float, top_k: int, threads: int = 1) -> None:
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        so.intra_op_num_threads = threads
+        so.inter_op_num_threads = 1
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.sess = ort.InferenceSession(str(model), so, providers=["CPUExecutionProvider"])
+        self.inp = self.sess.get_inputs()[0].name
+        self.w, self.h = w, h
+        pw, ph = ((w - 1) // 32 + 1) * 32, ((h - 1) // 32 + 1) * 32  # o OpenCV completa com zeros até múltiplo de 32
+        self.blob = np.zeros((1, 3, ph, pw), np.float32)
+        self.score, self.nms, self.top_k = score, nms, top_k
+        self.names = [f"{k}_{st}" for k in ("cls", "obj", "bbox", "kps") for st in self.STRIDES]
+        self.grid = {}
+        for st in self.STRIDES:
+            r, c = np.divmod(np.arange((ph // st) * (pw // st)), pw // st)
+            self.grid[st] = (c.astype(np.float32), r.astype(np.float32))
+
+    def detect(self, img: np.ndarray) -> tuple[int, np.ndarray | None]:
+        """Mesmo formato do FaceDetectorYN: linhas [x, y, w, h, 5 pontos (x, y), score]."""
+        import cv2
+
+        self.blob[0, :, :self.h, :self.w] = img.transpose(2, 0, 1)
+        out = dict(zip(self.names, self.sess.run(self.names, {self.inp: self.blob})))
+        found = []
+        for st in self.STRIDES:
+            sc = np.sqrt(np.clip(out[f"cls_{st}"][0, :, 0], 0, 1) * np.clip(out[f"obj_{st}"][0, :, 0], 0, 1))
+            keep = np.flatnonzero(sc >= self.score)
+            if not len(keep):
+                continue
+            c, r = self.grid[st][0][keep], self.grid[st][1][keep]
+            bb, kp = out[f"bbox_{st}"][0, keep], out[f"kps_{st}"][0, keep].copy()
+            cx, cy = (c + bb[:, 0]) * st, (r + bb[:, 1]) * st
+            w, h = np.exp(bb[:, 2]) * st, np.exp(bb[:, 3]) * st
+            kp[:, 0::2] = (kp[:, 0::2] + c[:, None]) * st
+            kp[:, 1::2] = (kp[:, 1::2] + r[:, None]) * st
+            found.append(np.column_stack([cx - w / 2, cy - h / 2, w, h, kp, sc[keep]]))
+        if not found:
+            return 1, None
+        f = np.concatenate(found).astype(np.float32)
+        boxes = [[int(v) for v in b] for b in f[:, :4]]
+        idx = cv2.dnn.NMSBoxes(boxes, f[:, 14].tolist(), self.score, self.nms, top_k=self.top_k)
+        return (1, f[np.asarray(idx).reshape(-1)]) if len(idx) else (1, None)
 
 
 def _detector():
     import cv2
 
+    if YUNET_DYN_MODEL.exists():
+        try:
+            return YuNetOrt(YUNET_DYN_MODEL, DETECT_W, DETECT_H, FACE_MIN_SCORE, 0.3, 50, threads=ORT_THREADS)
+        except Exception:  # noqa: BLE001 — sem onnxruntime: OpenCV DNN (mesmo resultado, mais lento)
+            log.warning("onnxruntime indisponível; detecção de rostos pelo OpenCV (mais lenta)", exc_info=True)
     if not YUNET_MODEL.exists():
         raise ReframeError("Modelo de detecção de rosto não encontrado.", str(YUNET_MODEL))
     return cv2.FaceDetectorYN.create(str(YUNET_MODEL), "", (DETECT_W, DETECT_H), FACE_MIN_SCORE, 0.3, 50)
@@ -145,14 +223,17 @@ class LipReader:
         except Exception:  # noqa: BLE001 — sem MediaPipe: segue só com a atividade da boca
             log.warning("FaceLandmarker indisponível; detecção de quem fala fica menos precisa")
 
-    def mar(self, rgb: np.ndarray, cx: float, cy: float, w: float, h: float) -> float | None:
-        if self.lm is None:
-            return None
+    @staticmethod
+    def crop(rgb: np.ndarray, cx: float, cy: float, w: float, h: float) -> np.ndarray | None:
+        """Recorte (cópia) em volta do rosto — pode ser lido depois, em outra thread."""
         s = max(w, h) * 1.6
         H, W = rgb.shape[:2]
         crop = np.ascontiguousarray(rgb[int(max(0, cy - s / 2)):int(min(H, cy + s / 2)),
                                         int(max(0, cx - s / 2)):int(min(W, cx + s / 2))])
-        if crop.shape[0] < 24 or crop.shape[1] < 24:
+        return None if crop.shape[0] < 24 or crop.shape[1] < 24 else crop
+
+    def mar_of(self, crop: np.ndarray | None) -> float | None:
+        if self.lm is None or crop is None:
             return None
         r = self.lm.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=crop))
         if not r.face_landmarks:
@@ -161,95 +242,288 @@ class LipReader:
         width = float(np.hypot(p[78].x - p[308].x, p[78].y - p[308].y))
         return float(np.hypot(p[13].x - p[14].x, p[13].y - p[14].y)) / max(width, 1e-6)
 
+    def mar(self, rgb: np.ndarray, cx: float, cy: float, w: float, h: float) -> float | None:
+        return self.mar_of(self.crop(rgb, cx, cy, w, h))
 
-def detect_faces(video: Path, duration: float, on_progress: Callable[[float], None],
-                 is_canceled: Callable[[], bool], register_process: Callable | None = None,
-                 aspect: float = 16 / 9) -> dict:
-    """Rostos a 5 fps, em coordenadas normalizadas do quadro original:
-    [cx, cy, w, h, score, atividade_da_boca, frontalidade, abertura_dos_lábios (−1 = ilegível)]. Frames decodificados pelo ffmpeg (tempo exato = i / FACE_FPS)."""
-    import cv2
+    def close(self) -> None:
+        if self.lm is not None:
+            try:
+                self.lm.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.lm = None
 
-    det = _detector()
-    lips = LipReader()
-    ox, oy, iw, ih = letterbox(aspect)
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", str(video), "-an",
-           "-vf", f"fps={FACE_FPS},scale={DETECT_W}:{DETECT_H}:force_original_aspect_ratio=decrease,"
-                  f"pad={DETECT_W}:{DETECT_H}:(ow-iw)/2:(oh-ih)/2",
-           "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+# Medido num Ryzen 5 5600G: a detecção é limitada pela banda de memória, não por núcleos — várias threads ou
+# processos detectando ao mesmo tempo não aumentam a vazão, só o gasto de CPU. O que rende: 1 detector com
+# 2 threads do onnxruntime (sem "spin"), a leitura dos lábios (o MediaPipe já serializa tudo numa thread)
+# em paralelo com a detecção, e a decodificação na GPU.
+ORT_THREADS = 2
+LIP_LOOKAHEAD = 24  # quadros em andamento (detecção + lábios) antes de fechar o mais antigo
+
+
+class FaceSampler:
+    """Rostos de cada quadro de detecção (960×540, 5 fps). Detecção e leitura dos lábios rodam cada uma na
+    sua thread, alguns quadros à frente da leitura do vídeo; o resultado sai na ordem."""
+
+    def __init__(self, aspect: float) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.det = _detector()
+        self.det_pool = ThreadPoolExecutor(1, thread_name_prefix="faces")
+        self.lips = LipReader()
+        self.lip_pool = ThreadPoolExecutor(1, thread_name_prefix="lips") if self.lips.lm is not None else None
+        self.ox, self.oy, self.iw, self.ih = letterbox(aspect)
+        self.pending: deque = deque()
+        self.prev: list[dict] = []
+        self.frames: list[list[list[float]]] = []
+
+    def _faces(self, img: np.ndarray) -> list[dict]:
+        import cv2
+
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        rgb = None
+        _, dets = self.det.detect(img)
+        cur: list[dict] = []
+        for d in dets if dets is not None else []:
+            x, y, w, h, score = float(d[0]), float(d[1]), float(d[2]), float(d[3]), float(d[-1])
+            if h / self.ih < FACE_MIN_SIZE:
+                continue
+            (rex, rey), (lex, ley) = d[4:6], d[6:8]
+            (rmx, rmy), (lmx, lmy) = d[10:12], d[12:14]
+            mw = max(4.0, float(np.hypot(lmx - rmx, lmy - rmy)))
+            ed = max(4.0, float(np.hypot(lex - rex, ley - rey)))
+            cur.append({
+                "cx": x + w / 2, "cy": y + h / 2, "w": w, "h": h, "score": score,
+                # boca + queixo (o queixo desce quando a pessoa fala)
+                "mouth": _norm_patch(gray, (rmx + lmx) / 2, (rmy + lmy) / 2 + 0.25 * mw, 1.8 * mw, 1.4 * mw),
+                "eyes": _norm_patch(gray, (rex + lex) / 2, (rey + ley) / 2, 1.6 * ed, 0.8 * ed),
+                "ring": _norm_patch(gray, (rmx + lmx) / 2, (rmy + lmy) / 2 + 0.25 * mw, 3.0 * mw, 2.4 * mw),
+                "frontal": ed / max(w, 1.0),  # ~0,4 de frente, ~0,15–0,25 de perfil
+                "mar": None,
+            })
+            if h / self.ih >= MAR_MIN_FACE_H and self.lip_pool is not None:
+                if rgb is None:
+                    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                crop = LipReader.crop(rgb, x + w / 2, y + h / 2, w, h)
+                if crop is not None:
+                    cur[-1]["mar"] = self.lip_pool.submit(self.lips.mar_of, crop)
+        return cur
+
+    def add(self, img: np.ndarray) -> None:
+        self.pending.append(self.det_pool.submit(self._faces, img.copy()))  # o buffer de leitura é reaproveitado
+        while len(self.pending) > LIP_LOOKAHEAD:
+            self._flush_one()
+
+    def _flush_one(self) -> None:
+        cur = self.pending.popleft().result()
+        for f in cur:
+            if f["mar"] is not None:
+                f["mar"] = f["mar"].result()
+        mouth_activity(self.prev, cur)
+        self.prev = cur
+        ox, oy, iw, ih = self.ox, self.oy, self.iw, self.ih
+        self.frames.append([[round((f["cx"] - ox) / iw, 4), round((f["cy"] - oy) / ih, 4), round(f["w"] / iw, 4),
+                             round(f["h"] / ih, 4), round(f["score"], 3), round(f["act"], 3), round(f["frontal"], 3),
+                             round(f["mar"], 4) if f["mar"] is not None else -1]
+                            for f in cur])
+
+    @property
+    def count(self) -> int:
+        return len(self.frames) + len(self.pending)
+
+    def result(self) -> dict:
+        while self.pending:
+            self._flush_one()
+        return {"version": FACES_VERSION, "fps": FACE_FPS, "frames": self.frames}
+
+    def close(self) -> None:
+        self.det_pool.shutdown(wait=True, cancel_futures=True)
+        if self.lip_pool is not None:
+            self.lip_pool.shutdown(wait=True, cancel_futures=True)
+        self.lips.close()
+
+
+def _read_frames(stream, w: int, h: int, on_frame: Callable[[np.ndarray], None],
+                 stop: Callable[[], bool] = lambda: False) -> None:
+    size = w * h * 3
+    buf = bytearray(size)
+    view = memoryview(buf)
+    while not stop():
+        got = 0
+        while got < size:  # pipe: readinto pode devolver menos que um quadro
+            n = stream.readinto(view[got:])
+            if not n:
+                return
+            got += n
+        on_frame(np.frombuffer(buf, np.uint8).reshape(h, w, 3))
+
+
+def _video_info(video: Path) -> tuple[int, int, float]:
+    """Largura, altura e fps exato (30000/1001, não 29,97: o arredondamento desloca os cortes no fim do vídeo)."""
+    from fractions import Fraction
+
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                        "stream=width,height,r_frame_rate,avg_frame_rate", "-of", "json", str(video)],
+                       capture_output=True, text=True, timeout=60)
+    st = (json.loads(r.stdout or "{}").get("streams") or [{}])[0]
+    fps = 30.0
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            v = Fraction(st.get(key) or "0")
+        except (ValueError, ZeroDivisionError):
+            continue
+        if 0 < v < 1000:
+            fps = float(v)
+            break
+    return int(st.get("width") or DETECT_W), int(st.get("height") or DETECT_H), fps
+
+
+def analyze_video(video: Path, duration: float, on_progress: Callable[[float], None],
+                  is_canceled: Callable[[], bool], register_process: Callable | None = None,
+                  aspect: float = 16 / 9, scenes: bool = True, faces: bool = True,
+                  hwdecode: bool = False) -> tuple[list[float] | None, dict | None]:
+    """Cenas e/ou rostos numa leitura só do proxy: o ffmpeg decodifica uma vez e divide (`split`) em
+    quadros na taxa cheia (trocas de cena) e a 5 fps em 960×540 (rostos, tempo exato = i / FACE_FPS).
+
+    Rostos: [cx, cy, w, h, score, atividade_da_boca, frontalidade, abertura_dos_lábios (−1 = ilegível)],
+    normalizados no quadro original. `hwdecode`: decodifica na GPU (NVDEC) — na CPU a decodificação disputava
+    os núcleos com a detecção de rostos."""
+    import os
+
+    sw, sh, fps = _video_info(video)
+    face_vf = (f"fps={FACE_FPS},scale={DETECT_W}:{DETECT_H}:force_original_aspect_ratio=decrease,"
+               f"pad={DETECT_W}:{DETECT_H}:(ow-iw)/2:(oh-ih)/2")
+    raw = ["-f", "rawvideo", "-pix_fmt", "bgr24"]
+    sc = SceneCuts(fps, sw, sh) if scenes else None
+    fs = FaceSampler(aspect) if faces else None
+    scene_vf = f"scale={sc.size[0]}:{sc.size[1]}:flags={SCENE_SCALE_FLAGS}" if sc else ""
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", *(["-hwaccel", "cuda"] if hwdecode else []), "-i", str(video), "-an"]
+    fds: list[int] = []
+    scene_r = None
+    if sc and fs:
+        scene_r, scene_w = os.pipe()
+        fds = [scene_w]
+        cmd += ["-filter_complex", f"[0:v:0]split=2[sc][fc];[sc]{scene_vf}[sco];[fc]{face_vf}[fco]",
+                "-map", "[sco]", *raw, f"pipe:{scene_w}", "-map", "[fco]", *raw, "pipe:1"]
+    elif fs:
+        cmd += ["-map", "0:v:0", "-vf", face_vf, *raw, "pipe:1"]
+    else:
+        cmd += ["-map", "0:v:0", "-vf", scene_vf, *raw, "pipe:1"]
+
+    expected_faces = max(1, int(duration * FACE_FPS))
+    expected_scene = max(1, int(duration * fps))
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=fds)
+    except BaseException:
+        if scene_r is not None:
+            os.close(scene_r)
+        if fs is not None:
+            fs.close()
+        raise
+    finally:
+        for fd in fds:
+            os.close(fd)
     if register_process:
         register_process(p)
-    frame_bytes = DETECT_W * DETECT_H * 3
-    expected = max(1, int(duration * FACE_FPS))
-    frames: list[list[list[float]]] = []
-    buf = bytearray(frame_bytes)
-    prev: list[dict] = []
+    errs: deque[str] = deque(maxlen=20)
+    threading.Thread(target=lambda: [errs.append(line.decode("utf-8", "replace").rstrip())
+                                     for line in iter(p.stderr.readline, b"")], daemon=True).start()  # type: ignore[union-attr]
+    canceled = False
+    scene_err: list[BaseException] = []
+    scene_thread = None
+
+    def scene_loop(fd: int) -> None:
+        try:
+            with os.fdopen(fd, "rb", buffering=1 << 20) as f:
+                _read_frames(f, *sc.size, sc.add)  # type: ignore[union-attr]
+        except BaseException as e:  # noqa: BLE001
+            scene_err.append(e)
+            p.kill()  # não deixa o ffmpeg travado escrevendo num pipe que ninguém lê
+
+    def tick_faces(img: np.ndarray) -> None:
+        fs.add(img)  # type: ignore[union-attr]
+        if fs.count % 25 == 0:  # type: ignore[union-attr]
+            on_progress(min(99.0, 100 * fs.count / expected_faces))  # type: ignore[union-attr]
+
+    def tick_scenes(img: np.ndarray) -> None:
+        sc.add(img)  # type: ignore[union-attr]
+        if sc.n % 150 == 0:  # type: ignore[union-attr]
+            on_progress(min(99.0, 100 * sc.n / expected_scene))  # type: ignore[union-attr]
+
+    def stop() -> bool:
+        nonlocal canceled
+        canceled = canceled or is_canceled()
+        return canceled
+
+    done = False
     try:
+        if scene_r is not None:
+            scene_thread = threading.Thread(target=scene_loop, args=(scene_r,), daemon=True, name="scenes")
+            scene_thread.start()
+            scene_r = None  # agora é da thread
         assert p.stdout
-        while True:
-            if is_canceled():
-                raise ReframeCanceled()
-            n = p.stdout.readinto(buf)
-            if not n or n < frame_bytes:
-                break
-            img = np.frombuffer(buf, np.uint8).reshape(DETECT_H, DETECT_W, 3)
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            rgb = None
-            _, dets = det.detect(img)
-            cur: list[dict] = []
-            for d in dets if dets is not None else []:
-                x, y, w, h, score = float(d[0]), float(d[1]), float(d[2]), float(d[3]), float(d[-1])
-                if h / ih < FACE_MIN_SIZE:
-                    continue
-                (rex, rey), (lex, ley) = d[4:6], d[6:8]
-                (rmx, rmy), (lmx, lmy) = d[10:12], d[12:14]
-                mw = max(4.0, float(np.hypot(lmx - rmx, lmy - rmy)))
-                ed = max(4.0, float(np.hypot(lex - rex, ley - rey)))
-                cur.append({
-                    "cx": x + w / 2, "cy": y + h / 2, "w": w, "h": h, "score": score,
-                    # boca + queixo (o queixo desce quando a pessoa fala)
-                    "mouth": _norm_patch(gray, (rmx + lmx) / 2, (rmy + lmy) / 2 + 0.25 * mw, 1.8 * mw, 1.4 * mw),
-                    "eyes": _norm_patch(gray, (rex + lex) / 2, (rey + ley) / 2, 1.6 * ed, 0.8 * ed),
-                    "ring": _norm_patch(gray, (rmx + lmx) / 2, (rmy + lmy) / 2 + 0.25 * mw, 3.0 * mw, 2.4 * mw),
-                    "frontal": ed / max(w, 1.0),  # ~0,4 de frente, ~0,15–0,25 de perfil
-                    "mar": None,
-                })
-                if h / ih >= MAR_MIN_FACE_H and lips.lm is not None:
-                    if rgb is None:
-                        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-                    cur[-1]["mar"] = lips.mar(rgb, x + w / 2, y + h / 2, w, h)
-            mouth_activity(prev, cur)
-            prev = cur
-            frames.append([[round((f["cx"] - ox) / iw, 4), round((f["cy"] - oy) / ih, 4), round(f["w"] / iw, 4),
-                            round(f["h"] / ih, 4), round(f["score"], 3), round(f["act"], 3), round(f["frontal"], 3),
-                            round(f["mar"], 4) if f["mar"] is not None else -1]
-                           for f in cur])
-            if len(frames) % 25 == 0:
-                on_progress(min(99.0, 100 * len(frames) / expected))
+        if faces:
+            _read_frames(p.stdout, DETECT_W, DETECT_H, tick_faces, stop)
+        else:
+            _read_frames(p.stdout, *sc.size, tick_scenes, stop)  # type: ignore[union-attr]
+        done = not canceled
     finally:
-        if p.poll() is None:
-            p.terminate()
+        if not done and p.poll() is None:  # cancelado ou erro no meio: não espera o ffmpeg terminar o vídeo
+            p.kill()
+        p.stdout.close()  # type: ignore[union-attr]
         p.wait()
-    return {"version": FACES_VERSION, "fps": FACE_FPS, "frames": frames}
+        if scene_thread is not None:
+            scene_thread.join()
+        if scene_r is not None:
+            os.close(scene_r)
+        if fs is not None and not done:
+            fs.close()
+    try:
+        if canceled:
+            raise ReframeCanceled()
+        if scene_err:
+            raise ReframeError("Falha ao detectar as trocas de cena.", repr(scene_err[0]))
+        if p.returncode != 0:
+            raise DecodeError("Falha ao ler o vídeo para o reenquadramento.", "\n".join(errs))
+        face_data = fs.result() if fs is not None else None
+    finally:
+        if fs is not None:
+            fs.close()
+    return (sc.result() if sc is not None else None), face_data
 
 
 def analyze_project(proxy: Path, duration: float, out_dir: Path, report: Callable[[float, str], None],
                     is_canceled: Callable[[], bool], register_process: Callable | None = None,
-                    aspect: float = 16 / 9) -> tuple[dict, list[float]]:
-    """Gera (ou reaproveita) scenes.json e faces.json do projeto."""
+                    aspect: float = 16 / 9, hwdecode: bool = False) -> tuple[dict, list[float]]:
+    """Gera (ou reaproveita) scenes.json e faces.json do projeto — os dois numa leitura só do proxy."""
     scenes_p, faces_p = out_dir / "scenes.json", out_dir / "faces.json"
-    if scenes_p.exists():
-        cuts = json.loads(scenes_p.read_text())["cuts"]
-    else:
-        report(0, "Detectando trocas de câmera…")
-        cuts = detect_scenes(proxy, lambda pct: report(0.3 * pct, "Detectando trocas de câmera…"), is_canceled)
-        _atomic_write(scenes_p, {"cuts": cuts})
+    cuts = json.loads(scenes_p.read_text())["cuts"] if scenes_p.exists() else None
     faces = json.loads(faces_p.read_text()) if faces_p.exists() else None
-    if faces is None or faces.get("version", 1) < FACES_VERSION:  # análise antiga sem atividade da boca: refaz
-        faces = detect_faces(proxy, duration, lambda pct: report(30 + 0.7 * pct, "Procurando rostos e quem fala…"),
-                             is_canceled, register_process, aspect)
-        _atomic_write(faces_p, faces)
-    return faces, cuts
+    if faces is not None and faces.get("version", 1) < FACES_VERSION:  # análise antiga sem atividade da boca: refaz
+        faces = None
+    if cuts is None or faces is None:
+        msg = ("Procurando rostos e quem fala…" if cuts is not None else
+               "Detectando trocas de câmera…" if faces is not None else "Procurando trocas de câmera, rostos e quem fala…")
+        report(0, msg)
+        def run(hw: bool) -> tuple[list[float] | None, dict | None]:
+            return analyze_video(proxy, duration, lambda pct: report(pct, msg), is_canceled, register_process,
+                                 aspect, scenes=cuts is None, faces=faces is None, hwdecode=hw)
+
+        try:
+            new_cuts, new_faces = run(hwdecode)
+        except DecodeError as e:
+            if not hwdecode:
+                raise
+            log.warning("Decodificação na GPU falhou; tentando na CPU: %s", e.detail[-500:])
+            new_cuts, new_faces = run(False)
+        if new_cuts is not None:
+            cuts = new_cuts
+            _atomic_write(scenes_p, {"cuts": cuts})
+        if new_faces is not None:
+            faces = new_faces
+            _atomic_write(faces_p, faces)
+    return faces, cuts  # type: ignore[return-value]
 
 
 def _atomic_write(path: Path, data: dict) -> None:

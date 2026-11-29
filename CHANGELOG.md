@@ -28,6 +28,10 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
   vídeo de edição; ele agora é gerado em paralelo, decodificado na placa de vídeo e a 30 fps. Os cortes são
   renderizados dois de cada vez, e um render não trava mais a transcrição de outro projeto. Num vídeo de 21 min
   (1080p60) com 10 cortes, o tempo total caiu de ~12 min para ~8 min.
+- **Reenquadramento ~40% mais rápido e com metade da CPU.** Trocas de câmera e rostos agora saem de uma leitura só
+  do vídeo de edição (decodificado na placa de vídeo), a detecção de rostos roda num motor mais leve com o mesmo
+  modelo e a leitura dos lábios acontece em paralelo. Num vídeo de 21 min, a etapa caiu de 3m11s para 1m57s; o
+  resultado é praticamente o mesmo (mesmo número de trocas de câmera, 0,2% de diferença nos rostos).
 
 ### Corrigido
 

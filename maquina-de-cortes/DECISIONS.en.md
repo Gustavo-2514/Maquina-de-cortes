@@ -385,3 +385,28 @@ Record of choices where the specification was ambiguous or the environment requi
   TikTok returns `publicaly_available_post_id` (public post after moderation).
 - Per-platform `publish_json`; a worker lock keeps the YouTube and TikTok jobs of one clip (light slot, 2 workers)
   from overwriting each other.
+
+## Reframing in a single read (audit item 3, 2026-11-29)
+
+- **Measured first**: on a 3-min sample, scenes were only ~13% of the time; the rest was face analysis, with YuNet
+  (OpenCV DNN) using every core. On the reference machine (Ryzen 5 5600G) detection is **memory-bandwidth bound**:
+  more threads or processes detecting at once don't raise throughput, they only burn CPU.
+- **One read** (`reframer.analyze_video`): ffmpeg decodes the proxy once and `split`s it into two pipes — 5 fps
+  960×540 frames for faces, and full-rate frames already shrunk to the size PySceneDetect would use
+  (`auto_downscale`, ~256 px, `fast_bilinear`) for a `ContentDetector` fed frame by frame on a thread. Converting
+  30 full-size frames/s to BGR kept a whole ffmpeg thread busy.
+- **Exact fps** from ffprobe (30000/1001): with a rounded 29.97, cut times drifted near the end of the video.
+- **YuNet on onnxruntime** (already shipped with MediaPipe): same network and post-processing identical to
+  `cv2.FaceDetectorYN` (tested: same faces on 900 real frames), ~2× faster. The original model has a fixed 640×640
+  input, so a copy with free height/width is versioned (`face_detection_yunet_2023mar_dyn.onnx`, produced with the
+  `onnx` package by changing only the input/output shapes). Without onnxruntime or the file, it falls back to
+  OpenCV. 2 onnxruntime threads with spinning off: the default 6 used 3× more CPU for the same frame.
+- **Lips in parallel**: MediaPipe serializes every call in the process on one internal thread; lip reading runs on
+  its own thread, a few frames behind detection. Separate processes for MediaPipe were tested and gained nothing
+  (same memory limit).
+- **GPU decoding** (NVDEC when the encoder is NVENC; retried on the CPU if ffmpeg fails): only the color conversion
+  changes (~1 level per pixel), which affects faces at the edge of detection (same face total on the test sample),
+  and it saves ~20% of the step's CPU.
+- **Result** (21-min video, 30 fps proxy): 191 s → 117 s (−39%), CPU 1244 s → 561 s (−55%); 226 scene changes in
+  both (6 shifted by one or two frames), faces 9163 → 9144.
+

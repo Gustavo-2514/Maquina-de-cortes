@@ -553,7 +553,8 @@ def ensure_face_analysis(project: Project, report: Callable[[float, str], None],
         # o segundo espera e reaproveita o faces.json do primeiro
         with _face_lock(project.id):  # type: ignore[arg-type]
             faces, cuts = reframer.analyze_project(proxy_path, project.duration_s or 0, pdir, report, ctx.is_canceled,
-                                                   ctx.register_process, aspect)
+                                                   ctx.register_process, aspect,
+                                                   hwdecode=_encoder(load_user_settings()) == "nvenc")
     except reframer.ReframeCanceled:
         raise JobCanceled() from None
     _update_project(project.id, faces_ready=True)  # type: ignore[arg-type]

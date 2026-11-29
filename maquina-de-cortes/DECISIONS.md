@@ -385,3 +385,29 @@ Registro de escolhas onde a especificação era ambígua ou o ambiente exigiu ad
   quando o TikTok devolve `publicaly_available_post_id` (post público depois da moderação).
 - `publish_json` por plataforma; o lock no worker evita que os jobs de YouTube e TikTok do mesmo corte (slot leve,
   2 vagas) se sobrescrevam.
+
+## Reenquadramento numa leitura só (auditoria item 3, 2026-11-29)
+
+- **Medição antes de mudar**: num trecho de 3 min, as cenas eram só ~13% do tempo; o resto era a análise de rostos,
+  com o YuNet (OpenCV DNN) usando todos os núcleos. Na máquina de referência (Ryzen 5 5600G) a detecção é limitada
+  pela **banda de memória**: mais threads ou processos detectando ao mesmo tempo não aumentam a vazão, só gastam CPU.
+- **Uma leitura** (`reframer.analyze_video`): o ffmpeg decodifica o proxy uma vez e divide com `split` em dois pipes —
+  quadros a 5 fps em 960×540 para os rostos e quadros na taxa cheia já reduzidos ao tamanho que o PySceneDetect
+  usaria (`auto_downscale`, ~256 px, `fast_bilinear`) para o `ContentDetector`, alimentado quadro a quadro numa
+  thread. Converter 30 quadros/s em tamanho cheio para BGR ocupava uma thread inteira do ffmpeg.
+- **fps exato** do ffprobe (30000/1001): com 29,97 arredondado, os tempos dos cortes escorregavam no fim do vídeo.
+- **YuNet no onnxruntime** (já vinha com o MediaPipe): mesma rede e pós-processamento idêntico ao
+  `cv2.FaceDetectorYN` (testado: mesmos rostos em 900 quadros reais), ~2× mais rápido. O modelo original tem
+  entrada fixa 640×640, então foi versionada uma cópia com altura/largura livres
+  (`face_detection_yunet_2023mar_dyn.onnx`, gerada com o pacote `onnx` mudando só a forma da entrada e das saídas).
+  Sem onnxruntime ou sem o arquivo, volta ao OpenCV. 2 threads do onnxruntime e sem *spin*: com as 6 padrão ele
+  gastava 3× mais CPU para o mesmo quadro.
+- **Lábios em paralelo**: o MediaPipe serializa todas as chamadas do processo numa thread interna; a leitura dos
+  lábios roda numa thread própria, alguns quadros atrás da detecção. Processos separados para o MediaPipe foram
+  testados e não ganharam nada (mesmo limite de memória).
+- **Decodificação na GPU** (NVDEC, quando o encoder é NVENC; se o ffmpeg falhar, repete na CPU): o resultado muda
+  só na conversão de cor (~1 nível por pixel), o que afeta rostos no limite da detecção (mesmo total de rostos no
+  trecho de teste), e economiza ~20% da CPU da etapa.
+- **Resultado** (vídeo de 21 min, proxy 30 fps): 191 s → 117 s (−39%), CPU 1244 s → 561 s (−55%); 226 trocas de cena
+  nos dois (6 deslocadas em um ou dois quadros), rostos 9163 → 9144.
+

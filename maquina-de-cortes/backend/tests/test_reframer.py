@@ -192,3 +192,110 @@ def test_render_piped(tmp_path, mode):
         assert np.abs(a - b).mean() > 5  # o crop mudou de lugar na troca de cena
     else:
         assert np.abs(a[:960] - a[960:]).mean() > 5  # metades de cima e de baixo mostram regiões diferentes
+
+
+# --- pré-análise numa leitura só ------------------------------------------------------
+def _two_colors(path: Path, fps: int = 30) -> None:
+    """3 s vermelho + 3 s azul: uma troca de cena em 3,0 s, nenhum rosto."""
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", f"color=c=red:s=960x540:r={fps}:d=3",
+                    "-f", "lavfi", "-i", f"color=c=blue:s=960x540:r={fps}:d=3",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], check=True)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg ausente")
+def test_analyze_video_scenes_and_faces_in_one_pass(tmp_path):
+    src = tmp_path / "proxy.mp4"
+    _two_colors(src)
+    progress: list[float] = []
+    cuts, faces = reframer.analyze_video(src, 6, progress.append, lambda: False)
+    assert cuts == [3.0]
+    assert faces is not None and faces["version"] == reframer.FACES_VERSION
+    assert len(faces["frames"]) == 6 * reframer.FACE_FPS and not any(faces["frames"])
+    assert progress and max(progress) <= 99
+    # cada análise sozinha dá o mesmo resultado
+    assert reframer.analyze_video(src, 6, lambda p: None, lambda: False, faces=False) == (cuts, None)
+    assert reframer.analyze_video(src, 6, lambda p: None, lambda: False, scenes=False) == (None, faces)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg ausente")
+def test_analyze_video_exact_fps_ntsc(tmp_path):
+    """29,97 fps: o tempo do corte usa 30000/1001 (com 29,97 arredondado, os cortes no fim do vídeo escorregam)."""
+    src = tmp_path / "proxy.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=red:s=320x180:r=30000/1001:d=3",
+                    "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30000/1001:d=3",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True)
+    assert reframer._video_info(src)[2] == pytest.approx(30000 / 1001)
+    cuts, _ = reframer.analyze_video(src, 6, lambda p: None, lambda: False, faces=False)
+    assert len(cuts) == 1 and cuts[0] == pytest.approx(3.0, abs=1 / 29)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg ausente")
+def test_analyze_video_cancel(tmp_path):
+    src = tmp_path / "proxy.mp4"
+    _two_colors(src)
+    with pytest.raises(reframer.ReframeCanceled):
+        reframer.analyze_video(src, 6, lambda p: None, lambda: True)
+
+
+def test_analyze_project_only_runs_what_is_missing(tmp_path, monkeypatch):
+    calls: list[dict] = []
+
+    def fake(video, duration, on_progress, is_canceled, register_process=None, aspect=16 / 9,
+             scenes=True, faces=True, hwdecode=False):
+        calls.append({"scenes": scenes, "faces": faces, "hw": hwdecode})
+        return ([1.5] if scenes else None), (faces_for(1, lambda t: []) if faces else None)
+
+    monkeypatch.setattr(reframer, "analyze_video", fake)
+    noop = (lambda pct, msg: None, lambda: False)
+    faces, cuts = reframer.analyze_project(tmp_path / "proxy.mp4", 1, tmp_path, *noop)
+    assert calls == [{"scenes": True, "faces": True, "hw": False}] and cuts == [1.5]
+    assert (tmp_path / "scenes.json").exists() and (tmp_path / "faces.json").exists()
+
+    calls.clear()  # tudo pronto: não lê o vídeo de novo
+    reframer.analyze_project(tmp_path / "proxy.mp4", 1, tmp_path, *noop)
+    assert calls == []
+
+    # faces.json de versão antiga: refaz só os rostos e mantém as cenas
+    (tmp_path / "faces.json").write_text(json.dumps({"version": 1, "fps": 5, "frames": []}))
+    (tmp_path / "scenes.json").write_text(json.dumps({"cuts": [9.0]}))
+    faces, cuts = reframer.analyze_project(tmp_path / "proxy.mp4", 1, tmp_path, *noop)
+    assert calls == [{"scenes": False, "faces": True, "hw": False}] and cuts == [9.0]
+    assert faces["version"] == reframer.FACES_VERSION
+
+
+def test_analyze_project_retries_on_cpu_when_gpu_decode_fails(tmp_path, monkeypatch):
+    calls: list[bool] = []
+
+    def fake(video, duration, on_progress, is_canceled, register_process=None, aspect=16 / 9,
+             scenes=True, faces=True, hwdecode=False):
+        calls.append(hwdecode)
+        if hwdecode:
+            raise reframer.DecodeError("falhou", "No device available for decoder")
+        return [2.0], faces_for(1, lambda t: [])
+
+    monkeypatch.setattr(reframer, "analyze_video", fake)
+    _, cuts = reframer.analyze_project(tmp_path / "proxy.mp4", 1, tmp_path, lambda pct, msg: None, lambda: False,
+                                       hwdecode=True)
+    assert calls == [True, False] and cuts == [2.0]
+
+
+@pytest.mark.skipif(not reframer.YUNET_DYN_MODEL.exists(), reason="modelo ausente")
+def test_yunet_onnxruntime_matches_opencv():
+    """O YuNet no onnxruntime tem o mesmo pós-processamento do cv2.FaceDetectorYN."""
+    cv2 = pytest.importorskip("cv2")
+    pytest.importorskip("onnxruntime")
+    ort_det = reframer._detector()
+    assert isinstance(ort_det, reframer.YuNetOrt)
+    ref = cv2.FaceDetectorYN.create(str(reframer.YUNET_MODEL), "", (reframer.DETECT_W, reframer.DETECT_H), 0.02, 0.3, 50)
+    ort_det.score = 0.02  # limiar baixíssimo: aparecem candidatos mesmo numa imagem sem rosto de verdade
+    rng = np.random.default_rng(7)
+    img = cv2.GaussianBlur(rng.integers(0, 255, (reframer.DETECT_H, reframer.DETECT_W, 3), dtype=np.uint8), (0, 0), 6)
+    for _ in range(3):
+        a, b = ref.detect(img)[1], ort_det.detect(img)[1]
+        assert a is not None and b is not None and a.shape == b.shape
+        np.testing.assert_allclose(a[np.argsort(a[:, 0])], b[np.argsort(b[:, 0])], atol=1e-3)
+        img = np.ascontiguousarray(np.roll(img, 97, axis=1))

@@ -35,7 +35,7 @@ rodam em paralelo (proxy em NVENC e Whisper em CUDA cabem juntos em 8 GB). Ganho
 `scale_cuda`, e limitar o proxy a **30 fps** (o de 60 fps dobra o trabalho do encoder e do reenquadramento,
 que decodifica o proxy inteiro só para pegar 5 quadros por segundo).
 
-### ⬜ 3. Reenquadramento em uma única leitura
+### ✅ 3. Reenquadramento em uma única leitura
 PySceneDetect e `detect_faces` decodificam o proxy cada um por conta própria (`services/reframer.py`). Com o
 item 1, essa etapa vira o caminho crítico. Juntar numa só leitura (com proxy a 30 fps) deve cortar 40–60%.
 
@@ -143,3 +143,33 @@ proxy, render esperando a preparação, renders paralelos fechando a etapa). Vit
 
 Observações: os renders paralelos renderam pouco (ver item 4b). O reenquadramento terminou só 6 s antes da
 análise: agora ele está quase no caminho crítico, o que reforça o item 3.
+
+### 2026-11-29 — item 3 (reenquadramento numa leitura só)
+
+**O que a medição mostrou** (trecho de 3 min do projeto 14, proxy 30 fps): cenas eram só ~13% do tempo (3,8 s);
+rostos, 25,9 s — 55% no YuNet e 35% no MediaPipe. Juntar as leituras sozinho daria pouco. Testes de paralelismo
+mostraram que a detecção é limitada pela banda de memória: threads ou processos extras não aumentam a vazão.
+
+**O que mudou** (`services/reframer.py`, detalhes em `DECISIONS.md`):
+- `analyze_video`: uma decodificação do proxy com `split` do ffmpeg → cenas (taxa cheia, já em ~256 px) e rostos
+  (5 fps, 960×540) ao mesmo tempo; `analyze_project` só roda a parte que falta.
+- YuNet no onnxruntime (modelo com entrada livre versionado em `assets/models/`), resultado idêntico ao OpenCV e
+  ~2× mais rápido; 2 threads sem *spin*.
+- Leitura dos lábios (MediaPipe) numa thread em paralelo com a detecção.
+- Decodificação na GPU (NVDEC) com volta para a CPU se falhar; fps exato do ffprobe.
+
+**Testes:** 6 novos em `test_reframer.py` (uma leitura = cada análise sozinha, fps 30000/1001, cancelamento, só o
+que falta, volta para a CPU, YuNet onnxruntime = OpenCV). 156 pytest passando.
+
+**Validação real** (vídeo inteiro do projeto 14, 21 min, proxy a 30 fps como o pipeline gera agora):
+
+| | Antes | Depois |
+|---|---|---|
+| Tempo | 191 s (cenas 24 s + rostos 168 s) | **117 s (−39%)** |
+| CPU | 1244 s | **561 s (−55%)** |
+| Trocas de cena | 226 | 226 (6 deslocadas 1–2 quadros) |
+| Rostos | 9163 | 9144 |
+
+Ficou um pouco abaixo dos 40–60% estimados: depois das mudanças, o limite é a própria detecção (memória). Com a
+metade da CPU livre, a transcrição e os renders que rodam ao mesmo tempo também ganham.
+

@@ -30,6 +30,10 @@ and the project uses [semantic versioning](https://semver.org/).
   for the editing video, which is now built in parallel, decoded on the GPU and capped at 30 fps. Clips render
   two at a time, and a render no longer blocks another project's transcription. On a 21-min 1080p60 video with
   10 clips, total time dropped from ~12 min to ~8 min.
+- **Reframing ~40% faster on half the CPU.** Camera changes and faces now come from a single read of the editing
+  video (decoded on the GPU), face detection runs on a lighter engine with the same model, and lip reading happens
+  in parallel. On a 21-min video the step went from 3m11s to 1m57s, with practically the same result (same number
+  of camera changes, 0.2% difference in faces).
 
 ### Fixed
 
