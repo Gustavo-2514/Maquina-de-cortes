@@ -6,3 +6,10 @@ __pycache__/
 frontend/node_modules/
 frontend/dist/
 .env
+
+# Cortes salvos ficam só no computador (já coberto por data/, explícito por segurança).
+data/cortes-salvos/
+
+# Skills de agentes de terceiros, ferramenta local de desenvolvimento.
+.agents/
+skills-lock.json
