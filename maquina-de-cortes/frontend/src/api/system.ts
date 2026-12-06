@@ -40,6 +40,9 @@ export interface UserSettings {
   default_language: string
   cookies_path: string
   normalize_audio: boolean
+  cut_silences: boolean
+  quality_filters: boolean
+  auto_title_overlay: boolean
   /** mascarada (••••1234) quando vem do servidor; enviar mascarada = manter a salva */
   anthropic_api_key: string
   /** legado: modelo da revisão antes de `review_model` */

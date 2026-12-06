@@ -23,7 +23,8 @@ from ..models import Clip, Download, Job, Project, now
 from ..project_ops import (ProjectError, enqueue_pending_renders, options_from_download, options_of,
                            project_from_download, start_analysis)
 from ..queue import enqueue
-from ..services import captions, downloader, hardware, highlighter, postpack, probe, proxy, reframer, renderer, transcriber
+from ..services import (captions, downloader, hardware, highlighter, postpack, probe, proxy, quality, reframer, renderer,
+                        transcriber)
 from ..services.caption_styles import style_for_clip
 from ..services.templates import get_template
 from ..services.ffmpeg import FFmpegCanceled, run_ffmpeg
@@ -413,6 +414,8 @@ def template_overrides(template, current: str = "{}") -> str:
     data: dict = {"words": ov.words, "style": style}
     if ov.title_until:
         data["title_until"] = ov.title_until
+    if ov.title:
+        data["title"] = ov.title
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -479,6 +482,7 @@ def handle_analyze(ctx: JobContext) -> None:
                 transcript, p.duration_s or 0, opts.num_clips, opts.min_s, opts.max_s, opts.extra_prompt,
                 llm, pdir / "audio.wav", on_window, ctx.is_canceled, template=template,
                 cache_dir=pdir / ANALYZE_CACHE, cache_tag=llm_tag,
+                cut_silences=us.cut_silences, filters=us.quality_filters,
             )
         except highlighter.Canceled:
             raise JobCanceled() from None
@@ -493,10 +497,14 @@ def handle_analyze(ctx: JobContext) -> None:
                 s.delete(old)
             overrides = template_overrides(template)
             for c in clips:
-                s.add(Clip(project_id=ctx.ref_id, title=c["title"], hook_text=c["hook_text"], reason=c["reason"],
+                rejected = c.get("rejected", "")
+                reason = f"[Filtro de qualidade] {rejected}. {c['reason']}".strip() if rejected else c["reason"]
+                s.add(Clip(project_id=ctx.ref_id, title=c["title"], hook_text=c["hook_text"], reason=reason[:1000],
                            start_s=c["start_s"], end_s=c["end_s"], score=c["score"],
                            score_breakdown_json=json.dumps(c["breakdown"], ensure_ascii=False),
-                           reframe_mode=opts.reframe_mode, caption_overrides_json=overrides))
+                           reframe_mode=opts.reframe_mode, caption_overrides_json=overrides,
+                           title_overlay=c["title"] if us.auto_title_overlay else "",
+                           status="discarded" if rejected else "suggested"))
             s.commit()
             renders = enqueue_pending_renders(s, ctx.ref_id) if opts.auto_render else []
 
@@ -507,7 +515,9 @@ def handle_analyze(ctx: JobContext) -> None:
     else:
         _update_project(ctx.ref_id, status="ready", stage="done", progress=100)
     cost = f" · Claude: US$ {meter.usd:.2f}".replace(".", ",") if meter is not None else ""
-    ctx.report(100, f"{len(clips)} corte(s) sugerido(s){cost}", force=True)
+    n_rej = sum(1 for c in clips if c.get("rejected"))
+    rej = f" · {n_rej} reprovado(s) nos filtros (em Descartados)" if n_rej else ""
+    ctx.report(100, f"{len(clips) - n_rej} corte(s) sugerido(s){rej}{cost}", force=True)
 
 
 def _add_ai_cost(project_id: int, kind: str, cost: dict) -> None:
@@ -579,14 +589,37 @@ def _update_clip(cid: int, **values) -> None:
         s.commit()
 
 
-def _parse_export(raw: str) -> tuple[str, bool | None]:
+def _export_opts(raw: str) -> dict:
     try:
         data = json.loads(raw or "{}")
     except ValueError:
         data = {}
-    q = data.get("quality") if isinstance(data, dict) else None
-    na = data.get("normalize_audio") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _parse_export(raw: str) -> tuple[str, bool | None]:
+    data = _export_opts(raw)
+    q, na = data.get("quality"), data.get("normalize_audio")
     return (q if q in renderer.QUALITY else "normal"), (na if isinstance(na, bool) else None)
+
+
+def clip_keep(clip: Clip, project: Project, words: list[dict], dur: float, mode: str,
+              pdir: Path) -> tuple[list[tuple[float, float]] | None, float]:
+    """Trechos do corte que vão para o MP4: pula o começo se a live trocou de layout no 1º segundo e encurta
+    os silêncios longos (Configurações → "Remover silêncios"; por corte: export_json.cut_silences)."""
+    lead = 0.0
+    fpath = pdir / "faces.json"
+    # só no gameplay a webcam tem lugar fixo; em podcast o rosto muda de lugar a cada troca de câmera
+    if mode == "gameplay" and fpath.exists():
+        try:
+            lead = quality.unstable_opening(json.loads(fpath.read_text()), clip.start_s, clip.end_s)
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            log.warning("corte %s: não consegui checar o layout do começo", clip.id)
+    cut = _export_opts(clip.export_json).get("cut_silences")
+    if not isinstance(cut, bool):
+        cut = load_user_settings().cut_silences
+    jump = get_template(options_of(project).template).jump_params() if cut else None
+    return quality.keep_segments(words, dur, jump, lead), lead
 
 
 def export_dir_for(project: Project) -> Path:
@@ -707,12 +740,18 @@ def _render(ctx: JobContext) -> None:
             if (pdir / "transcript.json").exists() else {"segments": []}
         all_words = [w for seg in transcript["segments"] for w in seg["words"]]
         words = captions.clip_words(all_words, clip.start_s, clip.end_s, ov.words)
-        dur = clip.end_s - clip.start_s
-        ass = captions.build_ass(words, st, dur, title=clip.title_overlay, title_until=ov.title_until)
-        (cdir / "captions.ass").write_text(ass, encoding="utf-8")
 
         spec, track, mode = render_plan(clip, project, all_words, cdir, ctx)
         src, encoder = spec.source, spec.encoder
+        # remoção de silêncios / começo com layout errado: o vídeo final emenda só os trechos de `keep`
+        spec.keep, lead = clip_keep(clip, project, words, spec.duration, mode, pdir)
+        if lead:
+            log.info("corte %s: layout da live muda no começo; pulando %.2fs", clip.id, lead)
+        dur = spec.out_duration
+        ass = captions.build_ass(quality.remap_words(words, spec.keep), st, dur, title=clip.title_overlay,
+                                 title_until=ov.title_until, title_style=captions.TitleStyle.from_dict(ov.title),
+                                 title_y_default=captions.title_default_y(spec.gameplay if mode == "gameplay" else None))
+        (cdir / "captions.ass").write_text(ass, encoding="utf-8")
 
         out_dir = export_dir_for(project)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -744,7 +783,7 @@ def _render(ctx: JobContext) -> None:
                     try:
                         reframer.render_piped(src, clip.start_s, clip.end_s, track, renderer.piped_encode_args(spec), tmp,
                                               cdir, lambda pct: ctx.report(min(98.0, pct), f"Renderizando… {pct:.0f}%"),
-                                              ctx.is_canceled, ctx.register_process, hwdecode=hw)
+                                              ctx.is_canceled, ctx.register_process, hwdecode=hw, keep=spec.keep)
                     except reframer.ReframeCanceled:
                         raise JobCanceled() from None
                     return

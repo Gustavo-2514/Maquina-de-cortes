@@ -143,6 +143,18 @@ export function PreferencesCard() {
             <Checkbox checked={s.normalize_audio} onChange={(e) => set('normalize_audio', e.target.checked)} />
             Normalizar o áudio dos cortes (−14 LUFS) por padrão
           </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <Checkbox checked={s.cut_silences} onChange={(e) => set('cut_silences', e.target.checked)} />
+            Remover silêncios longos no render (pausas de mais de 1 s; 1,5 s em gameplay)
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <Checkbox checked={s.quality_filters} onChange={(e) => set('quality_filters', e.target.checked)} />
+            Filtros de qualidade na análise (descarta cortes com pouca fala e pula aberturas fracas)
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <Checkbox checked={s.auto_title_overlay} onChange={(e) => set('auto_title_overlay', e.target.checked)} />
+            Mostrar o título do corte na tela por padrão
+          </label>
         </section>
 
         <div className="flex items-center justify-end gap-3 border-t pt-4">

@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+from . import quality
 from .templates import Template, get_template
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,11 @@ Um bom corte:
 - tem começo, meio e fim (termina numa conclusão, punchline ou frase completa);
 - tem emoção, humor, opinião forte, história ou informação valiosa.
 Evite: introduções, pedidos de inscrição, trechos que dependem do que veio antes.
+NUNCA comece um corte com agradecimento (sub, doação, follow), cumprimento ("fala galera") ou recado para o chat:
+comece na primeira frase que já tem conflito, surpresa ou ação.
+O gancho não pode ser desmentido logo depois (ex.: "olha o carro pegando fogo" seguido de "ah, não pegou").
+Evite trechos com longos silêncios (só jogo, sem fala): quem chega pelo feed sai.
+O corte termina no desfecho (a reação, a conclusão, a piada); sem desfecho, não é um corte.
 Use APENAS timestamps que existem na transcrição.
 Para cada corte, preencha:
 - start/end: segundos (copie dos timestamps da transcrição);
@@ -478,8 +484,26 @@ def first_sentence(words: Words, si: int, ei: int, max_words: int = 18) -> str:
 # ---------------------------------------------------------------------------
 # Pipeline
 # ---------------------------------------------------------------------------
+def _rel_words(words: Words, si: int, ei: int) -> list[dict]:
+    t0 = words.w[si]["s"]
+    return [{"w": x["w"], "s": x["s"] - t0, "e": x["e"] - t0} for x in words.w[si: ei + 1]]
+
+
+def skip_weak_opening(words: Words, si: int, ei: int, min_dur: float) -> int:
+    """Pula agradecimento/cumprimento do começo (até o próximo início de frase), se o corte continuar longo o bastante."""
+    rel = _rel_words(words, si, ei)
+    starts = [i - si for i in words.sent_start_idx if si < i <= ei]
+    j = quality.better_start(rel, starts)
+    if j is None or words.w[ei]["e"] - words.w[si + j]["s"] < min_dur:
+        return si
+    return si + j
+
+
 def postprocess(cands: list[dict], words: Words, duration: float, min_s: float, max_s: float,
-                rms: np.ndarray | None, heuristic: str = "speech", llm_weight: float = 0.75) -> list[dict]:
+                rms: np.ndarray | None, heuristic: str = "speech", llm_weight: float = 0.75,
+                jump: quality.JumpParams | None = None, filters: bool = True) -> list[dict]:
+    """`jump`: parâmetros da remoção de silêncios do render (None = desligada) — os filtros medem o vídeo FINAL.
+    Cortes reprovados nos filtros voltam com `rejected` (motivo) para o chamador guardar como descartados."""
     rms_mean = float(rms.mean()) if rms is not None and len(rms) else 0.0
     out = []
     for c in cands:
@@ -492,6 +516,8 @@ def postprocess(cands: list[dict], words: Words, duration: float, min_s: float, 
             continue
         si, ei = fit_duration(words, si, ei, min_s, max_s)
         ei = prefer_sentence_end(words, si, ei, min_s, max_s)
+        if filters:
+            si = skip_weak_opening(words, si, ei, min_s * MIN_RATIO)
         start_s = round(words.w[si]["s"], 3)
         end_s = words.end_time(ei, duration)
         dur = end_s - start_s
@@ -502,8 +528,13 @@ def postprocess(cands: list[dict], words: Words, duration: float, min_s: float, 
         score = llm_weight * llm + (1 - llm_weight) * h["heuristica"]
         if dur < min_s:  # abaixo do mínimo: aceito, mas perde para os que batem a duração
             score -= SHORT_PENALTY * (min_s - dur) / (min_s * (1 - MIN_RATIO))
+        q = quality.assess(_rel_words(words, si, ei), dur, jump, min_s * MIN_RATIO) if filters else None
+        if q is not None:
+            score -= q.penalty
+            h = {**h, **q.breakdown()}
         score = round(score, 1)
         out.append({
+            "rejected": q.reject if q is not None else "",
             "start_s": start_s, "end_s": end_s,
             "title": (c["title"] or first_sentence(words, si, ei, 8))[:60],
             "hook_text": first_sentence(words, si, ei),
@@ -535,8 +566,13 @@ def find_highlights(
     template: Template | None = None,
     cache_dir: Path | None = None,
     cache_tag: str = "",
+    cut_silences: bool = True,
+    filters: bool = True,
 ) -> list[dict]:
-    """`cache_dir`: guarda a resposta de cada trecho; se a análise falhar no meio, a próxima tentativa
+    """Devolve os melhores cortes aprovados e, depois deles, até `num_clips` reprovados nos filtros de qualidade
+    (com `rejected` preenchido) — quem chama guarda esses como descartados, para o usuário poder recuperar.
+
+    `cache_dir`: guarda a resposta de cada trecho; se a análise falhar no meio, a próxima tentativa
     reaproveita os trechos já lidos (chave = modelo `cache_tag` + prompt exato do trecho)."""
     template = template or get_template(None)
     words = Words.from_transcript(transcript)
@@ -590,9 +626,16 @@ def find_highlights(
             on_window(i, len(windows))
         cands.extend(read_window(t0, t1))
 
-    processed = postprocess(cands, words, duration, min_s, max_s, rms, template.heuristic, template.llm_weight)
-    clips = remove_overlaps(processed)
+    jump = template.jump_params() if cut_silences else None
+    processed = postprocess(cands, words, duration, min_s, max_s, rms, template.heuristic, template.llm_weight,
+                            jump, filters)
+    passed = [c for c in processed if not c["rejected"]]
+    clips = remove_overlaps(passed)
     clips.sort(key=lambda c: c["score"], reverse=True)
-    log.info("destaques (%s): %d candidatos do LLM → %d válidos → %d sem sobreposição", template.key, len(cands),
-             len(processed), len(clips))
-    return clips[:num_clips]
+    clips = clips[:num_clips]
+    rejected = [c for c in remove_overlaps([c for c in processed if c["rejected"]])
+                if all(overlap_ratio(c, k) <= 0.5 for k in clips)]
+    rejected.sort(key=lambda c: c["score"], reverse=True)
+    log.info("destaques (%s): %d candidatos do LLM → %d válidos → %d aprovados nos filtros → %d sem sobreposição "
+             "(+%d reprovados)", template.key, len(cands), len(processed), len(passed), len(clips), len(rejected))
+    return clips + rejected[:num_clips]

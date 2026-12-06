@@ -6,7 +6,7 @@ Saída: arquivo ASS em 1080×1920 com tempos relativos ao início do corte.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 PLAY_W, PLAY_H = 1080, 1920
@@ -61,11 +61,53 @@ class Style:
         return Style(**data)
 
 
+TITLE_DEFAULT_Y = 0.11  # centro do título quando não há divisão webcam/jogo (perto do topo)
+TITLE_FONT = "Montserrat ExtraBold"
+
+
+def _hex_or(v: Any, fallback: str) -> str:
+    h = str(v or "").lstrip("#")
+    return f"#{h.upper()}" if len(h) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in h) else fallback
+
+
+def _num(v: Any, fallback: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, float(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) else fallback
+
+
+@dataclass
+class TitleStyle:
+    """Caixa do título fixo. x/y = centro normalizado (y None = padrão do layout)."""
+
+    x: float = 0.5
+    y: float | None = None
+    font_size: int = 64
+    text_color: str = "#000000"
+    bg_color: str = "#FFFFFF"
+    bg_opacity: float = 1.0
+    padding: float = 18
+
+    @classmethod
+    def from_dict(cls, d: Any) -> TitleStyle:
+        d = d if isinstance(d, dict) else {}
+        base = cls()
+        y = d.get("y")
+        return cls(
+            x=_num(d.get("x"), base.x, 0.05, 0.95),
+            y=_num(y, 0.5, 0.03, 0.97) if isinstance(y, (int, float)) and not isinstance(y, bool) else None,
+            font_size=int(_num(d.get("font_size"), base.font_size, 24, 160)),
+            text_color=_hex_or(d.get("text_color"), base.text_color),
+            bg_color=_hex_or(d.get("bg_color"), base.bg_color),
+            bg_opacity=_num(d.get("bg_opacity"), base.bg_opacity, 0.0, 1.0),
+            padding=_num(d.get("padding"), base.padding, 0, 80),
+        )
+
+
 @dataclass
 class ClipOverrides:
     words: dict[str, str]
     style: dict
     title_until: float | None
+    title: dict = field(default_factory=dict)  # TitleStyle cru (validado em TitleStyle.from_dict)
 
 
 def parse_overrides(raw: str) -> ClipOverrides:
@@ -78,14 +120,16 @@ def parse_overrides(raw: str) -> ClipOverrides:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    if "words" in data or "style" in data or "title_until" in data:
+    title: dict = {}
+    if "words" in data or "style" in data or "title_until" in data or "title" in data:
         words = data.get("words") if isinstance(data.get("words"), dict) else {}
         style = data.get("style") if isinstance(data.get("style"), dict) else {}
         tu = data.get("title_until")
         title_until = float(tu) if isinstance(tu, (int, float)) and tu > 0 else None
+        title = data.get("title") if isinstance(data.get("title"), dict) else {}
     else:
         words, style, title_until = data, {}, None
-    return ClipOverrides({str(k): str(v) for k, v in words.items()}, style, title_until)
+    return ClipOverrides({str(k): str(v) for k, v in words.items()}, style, title_until, title)
 
 
 def ass_color(hex_rgb: str, alpha: int = 0) -> str:
@@ -209,7 +253,19 @@ def build_events(words: list[dict], style: Style, duration: float) -> list[tuple
     return out
 
 
-def build_ass(words: list[dict], style: Style, duration: float, title: str = "", title_until: float | None = None) -> str:
+def title_default_y(gameplay: dict | None) -> float:
+    """Gameplay com webcam: na linha entre a webcam e o jogo (metade em cada), longe do rosto."""
+    if gameplay and gameplay.get("cam") and isinstance(gameplay.get("top_ratio"), (int, float)):
+        return float(gameplay["top_ratio"])
+    return TITLE_DEFAULT_Y
+
+
+def build_ass(words: list[dict], style: Style, duration: float, title: str = "", title_until: float | None = None,
+              title_style: TitleStyle | None = None, title_y_default: float = TITLE_DEFAULT_Y) -> str:
+    ts = title_style or TitleStyle()
+    tx = round(ts.x * PLAY_W)
+    ty = round((ts.y if ts.y is not None else title_y_default) * PLAY_H)
+    bg_alpha = round((1 - ts.bg_opacity) * 255)
     y = round(max(0.05, min(0.95, style.position_y)) * PLAY_H)
     border_style = 1
     header = f"""[Script Info]
@@ -223,7 +279,7 @@ YCbCr Matrix: TV.709
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,{style.font},{style.font_size},{ass_color(style.primary_color)},{ass_color(style.highlight_color)},{ass_color(style.outline_color)},{ass_color("#000000", 0x80)},0,0,0,0,100,100,0,0,{border_style},{style.outline_px},{style.shadow_px},5,40,40,0,1
-Style: Title,Montserrat ExtraBold,64,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,0,0,0,0,100,100,0,0,3,18,0,8,60,60,170,1
+Style: Title,{TITLE_FONT},{ts.font_size},{ass_color(ts.text_color)},{ass_color(ts.text_color)},{ass_color(ts.bg_color, bg_alpha)},{ass_color(ts.bg_color, bg_alpha)},0,0,0,0,100,100,0,0,3,{ts.padding:g},0,5,60,60,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -233,5 +289,5 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Caption,,0,0,0,,{{\\an5\\pos({PLAY_W // 2},{y})}}{text}")
     if title.strip():
         end = duration if title_until is None else min(duration, title_until)
-        lines.append(f"Dialogue: 1,{ass_time(0)},{ass_time(end)},Title,,0,0,0,,{escape_text(title.strip())}")
+        lines.append(f"Dialogue: 1,{ass_time(0)},{ass_time(end)},Title,,0,0,0,,{{\\q0\\an5\\pos({tx},{ty})}}{escape_text(title.strip())}")
     return header + "\n".join(lines) + "\n"

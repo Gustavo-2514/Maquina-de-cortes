@@ -167,7 +167,7 @@ def test_render_end_to_end(tmp_path):
             "words": [W("Olá", 1.0, 1.5), W("pessoal,", 1.6, 2.2), W("tudo", 2.4, 2.8), W("certo?", 2.9, 3.6)]}]}))
         clips = [Clip(project_id=pid, title="Corte A", start_s=1.0, end_s=5.0, score=87, reframe_mode="center"),
                  Clip(project_id=pid, title="Corte B", start_s=2.0, end_s=6.0, score=64, reframe_mode="blur_fit",
-                      title_overlay="Título no topo"),
+                      title_overlay="Título no topo", export_json='{"cut_silences": false}'),
                  Clip(project_id=pid, title="Descartado", start_s=0, end_s=3, status="discarded")]
         s.add_all(clips)
         s.commit()
@@ -194,13 +194,14 @@ def test_render_end_to_end(tmp_path):
             assert job and job.status == "done", job.error_detail if job else ""
 
     with TestClient(app) as c:
-        for cid, mode in zip(ids[:2], ("center", "blur_fit")):
+        # A: o silêncio depois da última palavra (3,6 → 5,0 s) vira 0,25 s de respiro; B: remoção desligada no corte
+        for cid, mode, expected in zip(ids[:2], ("center", "blur_fit"), (2.85, 4.0)):
             clip = c.get(f"/api/clips/{cid}").json()
             assert clip["status"] == "rendered" and clip["rendered_at"]
             out = Path(clip["output_path"])
             info = probe.probe(out)
             assert (info.width, info.height) == (1080, 1920), mode
-            assert info.has_audio and abs(info.duration_s - 4.0) < 0.15
+            assert info.has_audio and abs(info.duration_s - expected) < 0.15, (mode, info.duration_s)
             assert (pdir / "clips" / str(cid) / "preview.jpg").exists()
             assert (pdir / "clips" / str(cid) / "captions.ass").exists()
         a = Path(c.get(f"/api/clips/{ids[0]}").json()["output_path"])
@@ -271,6 +272,22 @@ def test_style_merge_and_overrides():
     assert "Dialogue: 1,0:00:00.00,0:00:03.00,Title" in ass
 
 
+def test_title_style_position_and_colors():
+    raw = json.dumps({"words": {}, "title": {"x": 0.3, "y": 0.5, "font_size": 999, "text_color": "#ff0000",
+                                             "bg_color": "azul", "bg_opacity": 0.5, "padding": 30}})
+    ov = captions.parse_overrides(raw)
+    ts = captions.TitleStyle.from_dict(ov.title)
+    assert (ts.x, ts.y, ts.font_size, ts.text_color, ts.bg_color) == (0.3, 0.5, 160, "#FF0000", "#FFFFFF")
+    ass = captions.build_ass([], captions.Style(), 5, title="Oi", title_style=ts)
+    assert "\\pos(324,960)" in ass and "Style: Title,Montserrat ExtraBold,160,&H000000FF" in ass
+    assert ",&H80FFFFFF,&H80FFFFFF," in ass and ",3,30,0,5," in ass  # fundo meio transparente, caixa de 30 px
+    # sem posição salva: gameplay com webcam → centro na divisão webcam/jogo
+    y = captions.title_default_y({"cam": [0, 0, 0.2, 0.2], "top_ratio": 0.32})
+    assert y == 0.32 and captions.title_default_y({"cam": None, "top_ratio": 0.32}) == captions.TITLE_DEFAULT_Y
+    ass = captions.build_ass([], captions.Style(), 5, title="Oi", title_y_default=y)
+    assert "\\pos(540,614)" in ass
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg ausente")
 def test_editor_changes_reach_final_mp4(tmp_path):
     """Critério da Fase 6: início/fim, estilo e palavra corrigida no editor → MP4 final."""
@@ -296,7 +313,7 @@ def test_editor_changes_reach_final_mp4(tmp_path):
     with TestClient(app) as cl:
         ov = {"words": {"3.000": "três"}, "style": {"highlight_color": "#FF0000", "uppercase": False}}
         r = cl.patch(f"/api/clips/{cid}", json={"start_s": 0.8, "end_s": 7.0, "caption_overrides_json": json.dumps(ov),
-                                                 "export_json": json.dumps({"quality": "small"})})
+                                                 "export_json": json.dumps({"quality": "small", "cut_silences": False})})
         assert r.status_code == 200 and r.json()["status"] == "edited"
         _run(cl.post(f"/api/clips/{cid}/render").json()["id"])
         clip = cl.get(f"/api/clips/{cid}").json()

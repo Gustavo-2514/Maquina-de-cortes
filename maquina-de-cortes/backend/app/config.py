@@ -71,6 +71,10 @@ class UserSettings(BaseModel):
     encoder: Literal["auto", "nvenc", "x264"] = "auto"
     export_dir: str = ""  # vazio = data/exports
     normalize_audio: bool = True  # loudnorm -14 LUFS (padrão das redes)
+    # qualidade dos cortes (services/quality.py)
+    cut_silences: bool = True  # remove silêncios longos no render (jump cuts)
+    quality_filters: bool = True  # descarta cortes com pouca fala / abertura fraca na análise
+    auto_title_overlay: bool = True  # título do corte na tela por padrão
     default_language: str = "pt"
     cookies_path: str = ""
     # Claude (opcional, pago): vazio = usa ANTHROPIC_API_KEY do ambiente. Nunca sai deste computador

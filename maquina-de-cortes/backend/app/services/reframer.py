@@ -1024,10 +1024,18 @@ def frame_crop(frame: np.ndarray, tr: Track, i: int, compose: bool) -> np.ndarra
     return np.ascontiguousarray(crop)
 
 
+def _kept(t: float, keep: list[tuple[float, float]]) -> bool:
+    return any(a <= t < b for a, b in keep)
+
+
 def render_piped(source: Path, start: float, end: float, tr: Track, encode_args_after_input: list[str],
                  output: Path, cwd: Path, on_progress: Callable[[float], None], is_canceled: Callable[[], bool],
-                 register_process: Callable | None = None, hwdecode: bool = False) -> None:
-    """Decodifica a fonte (ffmpeg, na GPU com `hwdecode`) → recorta em Python → codifica (ffmpeg, com áudio da fonte).
+                 register_process: Callable | None = None, hwdecode: bool = False,
+                 keep: list[tuple[float, float]] | None = None) -> None:
+    """`keep`: trechos (relativos ao corte) que vão para o vídeo final; os quadros fora deles são pulados aqui
+    (o áudio é recortado igual pelo encoder — ver renderer.piped_encode_args).
+
+    Decodifica a fonte (ffmpeg, na GPU com `hwdecode`) → recorta em Python → codifica (ffmpeg, com áudio da fonte).
 
     Sem split, envia o crop no tamanho nativo e o ffmpeg amplia (menos dados no pipe);
     com split, compõe 1080×1920 aqui.
@@ -1072,8 +1080,9 @@ def render_piped(source: Path, start: float, end: float, tr: Track, encode_args_
             n = dec.stdout.readinto(buf)
             if not n or n < frame_bytes:
                 break
-            frame = np.frombuffer(buf, np.uint8).reshape(tr.src_h, tr.src_w, 3)
-            enc.stdin.write(frame_crop(frame, tr, i, compose).tobytes())
+            if keep is None or _kept(i / tr.fps, keep):
+                frame = np.frombuffer(buf, np.uint8).reshape(tr.src_h, tr.src_w, 3)
+                enc.stdin.write(frame_crop(frame, tr, i, compose).tobytes())
             i += 1
             if i % 15 == 0:
                 on_progress(min(98.0, 100 * i / tr.n))

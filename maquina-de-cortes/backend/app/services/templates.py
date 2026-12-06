@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
+from .quality import JumpParams
+
 
 @dataclass(frozen=True)
 class Template:
@@ -22,7 +24,13 @@ class Template:
     loudness_hints: bool = False  # marca falas com volume alto na transcrição enviada à IA
     llm_weight: float = 0.75  # nota = llm_weight × IA + (1 − llm_weight) × heurística
     heuristic: str = "speech"  # speech (ritmo/silêncio/energia) | reactions (picos de volume)
+    # remoção de silêncios: pausas maiores que jump_gap viram 2 × jump_pad de respiro
+    jump_gap: float = 1.0
+    jump_pad: float = 0.25
     tips: list[str] = field(default_factory=list)
+
+    def jump_params(self) -> JumpParams:
+        return JumpParams(self.jump_gap, self.jump_pad)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -45,6 +53,8 @@ TEMPLATES: dict[str, Template] = {t.key: t for t in [
             "O corte deve incluir o contexto que leva ao lance (a construção da jogada), o lance e a reação completa do streamer — não só o segundo do lance."
         ),
         loudness_hints=True, llm_weight=0.6, heuristic="reactions",
+        # no jogo o silêncio às vezes é a própria jogada: só encurta pausas > 1,5 s e deixa 0,8 s de respiro
+        jump_gap=1.5, jump_pad=0.4,
         tips=["Se a webcam não for detectada, ajuste o retângulo no editor (aba Enquadrar)."],
     ),
     Template(

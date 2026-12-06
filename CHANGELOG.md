@@ -24,6 +24,15 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 
+- **Filtros de qualidade nos cortes.** Os critérios vieram da análise de cortes que não performaram. A análise
+  agora descarta trechos com pouca fala (menos de 30% no original ou menos de 60% no vídeo final), pula
+  agradecimento de sub e cumprimento no começo e tira pontos de gancho desmentido logo depois ("olha o carro
+  pegando fogo" → "ah, não pegou"). Os reprovados não somem: vão para **Descartados** com o motivo, e dá para
+  recuperar. Cada corte mostra a fala no vídeo final, a maior pausa e os alertas.
+- **Silêncios longos removidos no render.** Pausas de mais de 1 s (1,5 s em gameplay) viram um respiro curto, e a
+  legenda acompanha. No gameplay, se a live troca de layout no primeiro segundo, esse começo é pulado. O título do
+  corte aparece na tela por padrão. As três coisas podem ser desligadas em **Configurações**, e a remoção de
+  silêncios também por corte.
 - **Análise ~34% mais rápida.** A transcrição começa assim que o áudio é extraído (segundos), em vez de esperar o
   vídeo de edição; ele agora é gerado em paralelo, decodificado na placa de vídeo e a 30 fps. Os cortes são
   renderizados dois de cada vez, e um render não trava mais a transcrição de outro projeto. Num vídeo de 21 min

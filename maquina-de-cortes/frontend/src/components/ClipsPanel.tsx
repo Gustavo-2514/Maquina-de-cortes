@@ -30,7 +30,9 @@ function ScoreBadge({ c }: { c: Clip }) {
   )
 }
 
-const BREAKDOWN_LABELS: [keyof ReturnType<typeof parseBreakdown>, string, number][] = [
+type NumericKey = 'gancho' | 'emocao' | 'clareza' | 'completude' | 'energia' | 'ritmo' | 'silencio' | 'fala_final_pct'
+
+const BREAKDOWN_LABELS: [NumericKey, string, number][] = [
   ['gancho', 'Gancho', 10],
   ['emocao', 'Emoção', 10],
   ['clareza', 'Clareza', 10],
@@ -38,25 +40,39 @@ const BREAKDOWN_LABELS: [keyof ReturnType<typeof parseBreakdown>, string, number
   ['energia', 'Energia do áudio', 100],
   ['ritmo', 'Ritmo de fala', 100],
   ['silencio', 'Poucos silêncios', 100],
+  ['fala_final_pct', 'Fala no vídeo final', 100],
 ]
 
 function Breakdown({ c }: { c: Clip }) {
   const b = parseBreakdown(c)
   const rows = BREAKDOWN_LABELS.filter(([k]) => b[k] != null)
-  if (!rows.length) return null
+  const notes = [...(b.descartado ? [`Reprovado: ${b.descartado}`] : []), ...(b.alertas ?? [])]
+  if (!rows.length && !notes.length) return null
   return (
-    <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 sm:grid-cols-4">
-      {rows.map(([k, label, max]) => (
-        <div key={k}>
-          <div className="flex justify-between text-[11px] text-muted-foreground">
-            <span>{label}</span>
-            <span className="tabular-nums">{max === 10 ? b[k] : `${b[k]}%`}</span>
-          </div>
-          <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-muted">
-            <div className="h-full bg-primary/70" style={{ width: `${(100 * (b[k] ?? 0)) / max}%` }} />
-          </div>
+    <div className="space-y-2">
+      {b.duracao_final != null && (
+        <div className="text-[11px] text-muted-foreground">
+          Sem os silêncios: {Math.round(b.duracao_final)} s · maior pausa no original: {b.maior_silencio} s
+        </div>
+      )}
+      {notes.map((n) => (
+        <div key={n} className="flex items-center gap-1.5 text-[11px] text-warning">
+          <AlertTriangle className="size-3 shrink-0" /> {n}
         </div>
       ))}
+      <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 sm:grid-cols-4">
+        {rows.map(([k, label, max]) => (
+          <div key={k}>
+            <div className="flex justify-between text-[11px] text-muted-foreground">
+              <span>{label}</span>
+              <span className="tabular-nums">{max === 10 ? b[k] : `${b[k]}%`}</span>
+            </div>
+            <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-muted">
+              <div className="h-full bg-primary/70" style={{ width: `${(100 * (b[k] ?? 0)) / max}%` }} />
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

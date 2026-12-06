@@ -239,6 +239,12 @@ export interface ScoreBreakdown {
   ritmo?: number
   silencio?: number
   palavras_s?: number
+  fala_pct?: number
+  fala_final_pct?: number
+  maior_silencio?: number
+  duracao_final?: number
+  alertas?: string[]
+  descartado?: string
 }
 
 export interface CaptionStyle {

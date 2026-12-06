@@ -26,6 +26,14 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ### Changed
 
+- **Quality filters for clips.** The criteria came from an analysis of clips that underperformed. Analysis now
+  drops segments with little speech (under 30% in the source or under 60% in the final video), skips sub thanks
+  and greetings at the start, and penalizes a hook that is contradicted right after ("look, the car's on fire" →
+  "ah, it didn't catch"). Rejected clips are not lost: they go to **Discarded** with the reason and can be
+  restored. Each clip shows speech in the final video, the longest pause and the alerts.
+- **Long silences removed at render.** Pauses over 1 s (1.5 s for gameplay) become a short breath, and captions
+  follow. In gameplay, if the stream switches layout in the first second, that opening is skipped. The clip title
+  is shown on screen by default. All three can be turned off in **Settings**, and silence removal per clip too.
 - **Analysis ~34% faster.** Transcription starts as soon as the audio is extracted (seconds) instead of waiting
   for the editing video, which is now built in parallel, decoded on the GPU and capped at 30 fps. Clips render
   two at a time, and a render no longer blocks another project's transcription. On a 21-min 1080p60 video with
