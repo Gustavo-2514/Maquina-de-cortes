@@ -1,5 +1,5 @@
 import { gameplayBoxes, manualCx, trackAt, type FrameLayout } from '@/lib/crop'
-import { useEditor } from '@/stores/editor'
+import { TITLE_DEFAULT_Y, useEditor } from '@/stores/editor'
 import { useEditorCtx } from './context'
 
 export type LayoutAt = (t: number) => FrameLayout | 'blur'
@@ -24,4 +24,11 @@ export function useLayoutAt(): LayoutAt {
     if ((mode === 'auto' || mode === 'split' || mode === 'speaker') && track) return trackAt(track, t)
     return { kind: 'single', cx: 0.5 }
   }
+}
+
+/** Centro vertical padrão do título: na divisão webcam/jogo (igual a captions.title_default_y). */
+export function useTitleDefaultY(): number {
+  const layoutAt = useLayoutAt()
+  const l = layoutAt(0)
+  return l !== 'blur' && l.kind === 'gameplay' && l.g.cam ? l.g.top_ratio : TITLE_DEFAULT_Y
 }

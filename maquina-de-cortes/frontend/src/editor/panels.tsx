@@ -14,8 +14,9 @@ import { formatTime } from '@/lib/clip'
 import { FONTS } from '@/lib/fonts'
 import { GAMEPLAY_TOP_RATIO, manualCx, trackAt } from '@/lib/crop'
 import { cn } from '@/lib/utils'
-import { type StyleFields, useEditor } from '@/stores/editor'
+import { type StyleFields, TITLE_DEFAULT_Y, TITLE_DEFAULTS, type TitleStyle, useEditor } from '@/stores/editor'
 import { useEditorCtx } from './context'
+import { useTitleDefaultY } from './layout'
 
 function Row({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
@@ -380,10 +381,43 @@ export function TextPanel() {
   const titleOverlay = useEditor((s) => s.draft?.title_overlay ?? '')
   const titleUntil = useEditor((s) => s.draft?.title_until ?? null)
   const title = useEditor((s) => s.draft?.title ?? '')
+  const ts = useEditor((s) => s.draft?.title_style ?? {})
   const setDraft = useEditor((s) => s.set)
+  const checkpoint = useEditor((s) => s.checkpoint)
+  const defaultY = useTitleDefaultY()
+  const st = { ...TITLE_DEFAULTS, ...ts }
+  const setTs = (patch: Partial<TitleStyle>, key?: string) => setDraft({ title_style: { ...ts, ...patch } }, key)
+  const off = !titleOverlay
+
+  const slider = (k: 'font_size' | 'padding', min: number, max: number) => (
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={1}
+      value={st[k]}
+      disabled={off}
+      onPointerDown={checkpoint}
+      onChange={(e) => setTs({ [k]: Number(e.target.value) }, 'gesture')}
+      className="w-full accent-primary"
+    />
+  )
+  const color = (k: 'text_color' | 'bg_color', label: string) => (
+    <label className="flex flex-col items-center gap-1 text-[11px] text-muted-foreground">
+      <input
+        type="color"
+        value={st[k]}
+        disabled={off}
+        onChange={(e) => setTs({ [k]: e.target.value.toUpperCase() }, k)}
+        className="h-8 w-12 cursor-pointer rounded border bg-transparent"
+      />
+      {label}
+    </label>
+  )
+
   return (
     <div className="space-y-4">
-      <Row label="Título fixo no topo do vídeo">
+      <Row label="Título fixo no vídeo">
         <Input value={titleOverlay} onChange={(e) => setDraft({ title_overlay: e.target.value }, 'title_overlay')}  maxLength={120} />
       </Row>
       <div className="flex gap-2">
@@ -396,11 +430,49 @@ export function TextPanel() {
           </Button>
         )}
       </div>
-      <label className={cn('flex cursor-pointer items-center gap-2 text-sm', !titleOverlay && 'opacity-50')}>
-        <Checkbox checked={titleUntil !== null} disabled={!titleOverlay} onChange={(e) => setDraft({ title_until: e.target.checked ? 3 : null })} />
+      <label className={cn('flex cursor-pointer items-center gap-2 text-sm', off && 'opacity-50')}>
+        <Checkbox checked={titleUntil !== null} disabled={off} onChange={(e) => setDraft({ title_until: e.target.checked ? 3 : null })} />
         Mostrar só nos 3 primeiros segundos
       </label>
-      <p className="text-xs text-muted-foreground">O título aparece numa caixa branca no topo, acima da área que as redes cobrem com botões.</p>
+
+      <div className={cn('space-y-4', off && 'pointer-events-none opacity-50')}>
+        <Row label="Tamanho da fonte" hint={String(st.font_size)}>
+          {slider('font_size', 24, 160)}
+        </Row>
+        <Row label="Tamanho do fundo" hint={`${st.padding} px`}>
+          {slider('padding', 0, 80)}
+        </Row>
+        <Row label="Opacidade do fundo" hint={`${Math.round(st.bg_opacity * 100)}%`}>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={Math.round(st.bg_opacity * 100)}
+            onPointerDown={checkpoint}
+            onChange={(e) => setTs({ bg_opacity: Number(e.target.value) / 100 }, 'gesture')}
+            className="w-full accent-primary"
+          />
+        </Row>
+        <div className="flex gap-4">
+          {color('text_color', 'Texto')}
+          {color('bg_color', 'Fundo')}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={() => setTs({ x: 0.5, y: undefined })}>
+            {defaultY === TITLE_DEFAULT_Y ? 'Voltar ao topo' : 'Centralizar entre webcam e jogo'}
+          </Button>
+          {Object.keys(ts).length > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => setDraft({ title_style: {} })}>
+              Restaurar estilo padrão
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Arraste o título no preview para escolher onde ele fica. No gameplay, por padrão ele fica no meio da divisão entre a
+        webcam e o jogo, sem cobrir o rosto.
+      </p>
     </div>
   )
 }

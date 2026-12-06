@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { captionSpans, clipWords, spanAt } from '@/lib/captions'
 import { assFontPx } from '@/lib/fonts'
 import { OUT_H, OUT_W, singleCrop, splitBox } from '@/lib/crop'
-import { useEditor } from '@/stores/editor'
+import { TITLE_DEFAULTS, useEditor } from '@/stores/editor'
 import { useEditorCtx, useVideoTime } from './context'
-import { useLayoutAt } from './layout'
+import { useLayoutAt, useTitleDefaultY } from './layout'
 
 const PREVIEW_W = 324
 const PREVIEW_H = (PREVIEW_W * OUT_H) / OUT_W // 576
+const SCALE = PREVIEW_W / OUT_W
+const SNAP = 0.015
 
 function PreviewCanvas() {
   const { videoRef } = useEditorCtx()
@@ -73,13 +75,95 @@ function PreviewCanvas() {
   return <canvas ref={canvasRef} style={{ width: PREVIEW_W, height: PREVIEW_H }} className="absolute inset-0" />
 }
 
-function CaptionOverlay() {
+/** Título fixo: caixa arrastável no preview (mesmas unidades e alinhamento do .ass: \an5\pos). */
+function TitleOverlay({ boxRef }: { boxRef: React.RefObject<HTMLDivElement | null> }) {
+  const start = useEditor((s) => s.draft?.start_s ?? 0)
+  const end = useEditor((s) => s.draft?.end_s ?? 0)
+  const text = useEditor((s) => s.draft?.title_overlay ?? '')
+  const until = useEditor((s) => s.draft?.title_until ?? null)
+  const ts = useEditor((s) => s.draft?.title_style ?? {})
+  const setDraft = useEditor((s) => s.set)
+  const checkpoint = useEditor((s) => s.checkpoint)
+  const defaultY = useTitleDefaultY()
+  const [drag, setDrag] = useState<{ dx: number; dy: number } | null>(null)
+  const t = useVideoTime(30) - start
+  if (!text.trim()) return null
+
+  const st = { ...TITLE_DEFAULTS, ...ts }
+  const x = st.x
+  const y = ts.y ?? defaultY
+  const visible = t >= 0 && t <= end - start && (until === null || t < until)
+
+  const toNorm = (e: React.PointerEvent) => {
+    const r = boxRef.current!.getBoundingClientRect()
+    return { nx: (e.clientX - r.left) / r.width, ny: (e.clientY - r.top) / r.height }
+  }
+  const onDown = (e: React.PointerEvent) => {
+    e.preventDefault()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const { nx, ny } = toNorm(e)
+    checkpoint()
+    setDrag({ dx: nx - x, dy: ny - y })
+  }
+  const onMove = (e: React.PointerEvent) => {
+    if (!drag) return
+    const { nx, ny } = toNorm(e)
+    let px = Math.min(0.95, Math.max(0.05, nx - drag.dx))
+    let py = Math.min(0.97, Math.max(0.03, ny - drag.dy))
+    if (Math.abs(px - 0.5) < SNAP) px = 0.5 // ímã: centro horizontal
+    if (Math.abs(py - defaultY) < SNAP) py = defaultY // ímã: divisão webcam/jogo
+    setDraft({ title_style: { ...ts, x: Math.round(px * 1000) / 1000, y: Math.round(py * 1000) / 1000 } }, 'gesture')
+  }
+  const onUp = () => setDrag(null)
+
+  const hexA = (hex: string, a: number) =>
+    `${hex}${Math.round(Math.min(1, Math.max(0, a)) * 255).toString(16).padStart(2, '0')}`
+
+  return (
+    <>
+      {drag && (
+        <>
+          {x === 0.5 && <div className="absolute inset-y-0 left-1/2 w-[3px] -translate-x-1/2 bg-primary/70" />}
+          {y === defaultY && (
+            <div className="absolute inset-x-0 h-[3px] -translate-y-1/2 bg-primary/70" style={{ top: defaultY * OUT_H }} />
+          )}
+        </>
+      )}
+      <div
+        className="absolute w-max max-w-[960px] text-center"
+        style={{ left: x * OUT_W, top: y * OUT_H, transform: 'translate(-50%, -50%)' }}
+      >
+        <span
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          title="Arraste para mudar a posição do título"
+          className={`pointer-events-auto cursor-move leading-tight select-none [box-decoration-break:clone] ${
+            drag ? 'outline-[6px] outline-primary outline-dashed' : 'hover:outline-[6px] hover:outline-primary/60 hover:outline-dashed'
+          }`}
+          style={{
+            fontFamily: 'Montserrat ExtraBold',
+            fontSize: assFontPx('Montserrat ExtraBold', st.font_size),
+            padding: `${st.padding * 0.55}px ${st.padding}px`,
+            color: st.text_color,
+            backgroundColor: hexA(st.bg_color, st.bg_opacity),
+            opacity: visible || drag ? 1 : 0.35, // fora do tempo dele fica "fantasma", mas continua arrastável
+            WebkitBoxDecorationBreak: 'clone',
+          }}
+        >
+          {text.trim()}
+        </span>
+      </div>
+    </>
+  )
+}
+
+function CaptionOverlay({ boxRef }: { boxRef: React.RefObject<HTMLDivElement | null> }) {
   const { words, style } = useEditorCtx()
   const start = useEditor((s) => s.draft?.start_s ?? 0)
   const end = useEditor((s) => s.draft?.end_s ?? 0)
   const overrides = useEditor((s) => s.draft?.words)
-  const titleOverlay = useEditor((s) => s.draft?.title_overlay ?? '')
-  const titleUntil = useEditor((s) => s.draft?.title_until ?? null)
   const t = useVideoTime(60) - start
 
   const spans = useMemo(
@@ -87,7 +171,6 @@ function CaptionOverlay() {
     [words, start, end, overrides, style.words_per_line, style.animation],
   )
   const span = t >= 0 && t <= end - start ? spanAt(spans, t) : null
-  const showTitle = !!titleOverlay.trim() && t >= 0 && t <= end - start && (titleUntil === null || t < titleUntil)
 
   const upper = (s: string) => (style.uppercase ? s.toLocaleUpperCase('pt-BR') : s)
   const strokeW = style.outline_px * 2 // o contorno do ASS fica todo do lado de fora; o stroke do CSS é centrado
@@ -96,18 +179,9 @@ function CaptionOverlay() {
     // camada lógica 1080×1920 escalada para o tamanho do preview (mesmas unidades do .ass)
     <div
       className="pointer-events-none absolute top-0 left-0 origin-top-left"
-      style={{ width: OUT_W, height: OUT_H, transform: `scale(${PREVIEW_W / OUT_W})` }}
+      style={{ width: OUT_W, height: OUT_H, transform: `scale(${SCALE})` }}
     >
-      {showTitle && (
-        <div className="absolute inset-x-0 flex justify-center" style={{ top: 170 }}>
-          <span
-            style={{ fontFamily: 'Montserrat ExtraBold', fontSize: assFontPx('Montserrat ExtraBold', 64), padding: '10px 18px' }}
-            className="max-w-[960px] bg-white text-center leading-tight text-black"
-          >
-            {titleOverlay}
-          </span>
-        </div>
-      )}
+      <TitleOverlay boxRef={boxRef} />
       {span && (
         <div
           className="absolute inset-x-0 text-center whitespace-nowrap"
@@ -149,12 +223,13 @@ function CaptionOverlay() {
 export function Preview() {
   const { track, trackStale } = useEditorCtx()
   const mode = useEditor((s) => s.draft?.reframe_mode)
+  const boxRef = useRef<HTMLDivElement>(null)
   const waitingFaces = (mode === 'auto' || mode === 'split' || mode === 'speaker' || mode === 'gameplay') && track === null
   return (
     <div className="flex flex-col items-center gap-2">
-      <div className="relative overflow-hidden rounded-xl bg-black ring-1 ring-border" style={{ width: PREVIEW_W, height: PREVIEW_H }}>
+      <div ref={boxRef} className="relative overflow-hidden rounded-xl bg-black ring-1 ring-border" style={{ width: PREVIEW_W, height: PREVIEW_H }}>
         <PreviewCanvas />
-        <CaptionOverlay />
+        <CaptionOverlay boxRef={boxRef} />
       </div>
       <p className="h-4 text-center text-[11px] text-muted-foreground">
         {waitingFaces

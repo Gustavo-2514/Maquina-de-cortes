@@ -21,9 +21,14 @@ e o projeto usa [versionamento semântico](https://semver.org/lang/pt-BR/).
   como **rascunho** (o vídeo chega nas notificações do app do TikTok e você finaliza no celular; funciona sem
   auditoria) ou **postando direto**, com legenda, visibilidade, interações e aviso de conteúdo comercial, como o
   TikTok exige. O status do processamento aparece no corte. Passo a passo em `docs/PUBLICAR.md`.
+- **Título do vídeo arrastável e personalizável.** Na aba **Texto** do editor, arraste o título no preview para
+  onde quiser (com ímã no centro e na divisão webcam/jogo) e ajuste tamanho da fonte, tamanho e opacidade do
+  fundo e as cores do texto e do fundo. O render final usa a mesma posição e estilo.
 
 ### Alterado
 
+- No layout **Gameplay**, o título fixo agora fica por padrão no meio da divisão entre a webcam e o jogo (metade
+  em cada), em vez de no topo, onde cobria o rosto do streamer.
 - **Filtros de qualidade nos cortes.** Os critérios vieram da análise de cortes que não performaram. A análise
   agora descarta trechos com pouca fala (menos de 30% no original ou menos de 60% no vídeo final), pula
   agradecimento de sub e cumprimento no começo e tira pontos de gancho desmentido logo depois ("olha o carro

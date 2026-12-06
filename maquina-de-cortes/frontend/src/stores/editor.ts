@@ -16,6 +16,29 @@ export interface StyleFields {
   animation: 'highlight' | 'pop' | 'karaoke' | 'none'
 }
 
+/** Caixa do título fixo — espelha captions.TitleStyle (Python). x/y = centro normalizado; y ausente = padrão do layout. */
+export interface TitleStyle {
+  x: number
+  y: number
+  font_size: number
+  text_color: string
+  bg_color: string
+  bg_opacity: number
+  padding: number
+}
+
+export const TITLE_DEFAULTS: Omit<TitleStyle, 'y'> = {
+  x: 0.5,
+  font_size: 64,
+  text_color: '#000000',
+  bg_color: '#FFFFFF',
+  bg_opacity: 1,
+  padding: 18,
+}
+
+/** Igual a captions.TITLE_DEFAULT_Y: sem divisão webcam/jogo o título fica perto do topo. */
+export const TITLE_DEFAULT_Y = 0.11
+
 export interface Keyframe {
   t: number // relativo ao início do corte
   x: number // centro do crop, normalizado
@@ -27,6 +50,7 @@ export interface Draft {
   title: string
   title_overlay: string
   title_until: number | null
+  title_style: Partial<TitleStyle>
   reframe_mode: Clip['reframe_mode']
   keyframes: Keyframe[]
   layout: LayoutOverrides // gameplay: tamanho/posição da webcam e do jogo
@@ -48,7 +72,7 @@ function parse<T>(raw: string, fallback: T): T {
 
 export function draftFromClip(c: Clip): Draft {
   const ov = parse<Record<string, unknown>>(c.caption_overrides_json, {})
-  const structured = 'words' in ov || 'style' in ov || 'title_until' in ov
+  const structured = 'words' in ov || 'style' in ov || 'title_until' in ov || 'title' in ov
   const exp = parse<{ quality?: Draft['quality']; normalize_audio?: boolean }>(c.export_json ?? '{}', {})
   const kf = parse<Keyframe[]>(c.manual_crop_json, [])
   return {
@@ -57,6 +81,7 @@ export function draftFromClip(c: Clip): Draft {
     title: c.title,
     title_overlay: c.title_overlay,
     title_until: structured && typeof ov.title_until === 'number' ? ov.title_until : null,
+    title_style: structured && ov.title && typeof ov.title === 'object' ? (ov.title as Partial<TitleStyle>) : {},
     reframe_mode: c.reframe_mode,
     keyframes: Array.isArray(kf) ? kf.filter((k) => typeof k?.t === 'number' && typeof k?.x === 'number') : [],
     layout: parse<LayoutOverrides>(c.layout_json ?? '{}', {}),
@@ -72,6 +97,7 @@ export function draftFromClip(c: Clip): Draft {
 export function draftToPatch(d: Draft): Record<string, unknown> {
   const overrides: Record<string, unknown> = { words: d.words, style: d.style }
   if (d.title_until) overrides.title_until = d.title_until
+  if (Object.keys(d.title_style).length) overrides.title = d.title_style
   const exp: Record<string, unknown> = { quality: d.quality }
   if (d.normalize_audio !== null) exp.normalize_audio = d.normalize_audio
   return {

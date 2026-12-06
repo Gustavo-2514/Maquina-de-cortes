@@ -23,9 +23,14 @@ and the project uses [semantic versioning](https://semver.org/).
   **draft** (the video lands in the TikTok app's notifications and you finish on your phone; works without the
   audit) or **posted directly**, with caption, visibility, interactions and the commercial content disclosure TikTok
   requires. The processing status shows on the clip. Setup in `docs/PUBLICAR.en.md`.
+- **Draggable, customizable on-screen title.** In the editor's **Text** tab, drag the title on the preview
+  wherever you want (snaps to the center and to the webcam/game split) and set the font size, background size
+  and opacity, and the text and background colors. The final render uses the same position and style.
 
 ### Changed
 
+- In the **Gameplay** layout, the fixed title now sits by default across the split between the webcam and the
+  game (half on each), instead of at the top, where it covered the streamer's face.
 - **Quality filters for clips.** The criteria came from an analysis of clips that underperformed. Analysis now
   drops segments with little speech (under 30% in the source or under 60% in the final video), skips sub thanks
   and greetings at the start, and penalizes a hook that is contradicted right after ("look, the car's on fire" →
