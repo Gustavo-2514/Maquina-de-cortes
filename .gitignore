@@ -19,3 +19,6 @@
 
 # Arquivo pessoal (roteiro), fica só no computador.
 ideias-de-novas-features.md
+
+# Google OAuth client secrets
+client_secret_*.json
